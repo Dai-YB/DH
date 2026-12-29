@@ -1,0 +1,4 @@
+{
+  "app": { "windows": [{ "label": "main", "title": "DH" }] },
+  "bundle": { "iOS": { "minimumSystemVersion": "16.0" } }
+}

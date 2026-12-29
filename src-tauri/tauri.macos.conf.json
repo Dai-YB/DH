@@ -1,0 +1,24 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "DH",
+        "width": 1320,
+        "height": 900,
+        "minWidth": 760,
+        "minHeight": 580,
+        "center": true,
+        "preventOverflow": true,
+        "decorations": true
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "icon": ["icons/icon.icns"],
+    "category": "DeveloperTool",
+    "macOS": { "minimumSystemVersion": "13.0" }
+  }
+}

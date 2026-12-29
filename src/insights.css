@@ -1,0 +1,356 @@
+.modal.share-modal {
+  width: min(640px, 94vw);
+  display: flex;
+  flex-direction: column;
+  max-height: 86vh;
+  overflow: hidden;
+}
+.share-modal h2 {
+  margin: 0 0 8px;
+}
+.share-modal p {
+  font-size: 0.94rem;
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+.share-selection {
+  color: var(--secondary);
+  font-size: 0.93rem;
+  flex-wrap: wrap;
+}
+.share-selection button {
+  padding-inline: 7px;
+}
+.share-list,
+.modal .share-edit {
+  overflow: auto;
+  min-height: 100px;
+  max-height: 48vh;
+  margin: 10px 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overscroll-behavior: contain;
+}
+.modal .share-edit {
+  width: 100%;
+  height: 46vh;
+  resize: none;
+  line-height: 1.65;
+}
+.share-list button {
+  width: 100%;
+  text-align: left;
+  align-items: flex-start;
+  white-space: normal;
+  line-height: 1.65;
+  gap: 12px;
+  padding: 12px 16px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100px;
+}
+.share-list .plain {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.share-list button + button {
+  border-top: 1px solid var(--line);
+}
+.share-list button[aria-pressed="false"] {
+  color: var(--muted);
+}
+.share-check {
+  margin-top: 3px;
+  border-radius: 50%;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--faint);
+  display: grid;
+  place-items: center;
+}
+[aria-pressed="true"] > .share-check {
+  background: var(--fg);
+  color: var(--paper);
+  border-color: transparent;
+}
+.share-check svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.5;
+}
+.share-actions {
+  font-size: 0.92rem;
+}
+.usage-page {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  font-variant-numeric: tabular-nums;
+  --stat-surface: color-mix(in srgb, var(--fg) 3.5%, var(--paper));
+  --heat: #2882e8;
+}
+.usage-page .caption,
+.usage-page small,
+.month-axis,
+.axis {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.usage-card {
+  min-width: 0;
+  background: var(--stat-surface);
+  border-radius: 14px;
+  padding: 16px 18px;
+}
+.usage-page :is(.usage-card > .row, .cache-rate) {
+  flex-wrap: wrap;
+}
+.usage-page small {
+  white-space: normal;
+}
+.cache-rate strong {
+  color: var(--accent);
+  font-weight: 550;
+}
+.usage-card h3 {
+  font-size: 1.07rem;
+  font-weight: 550;
+  margin: 0;
+}
+.stat-switch {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  background: var(--hover);
+  border-radius: 24px;
+}
+.stat-switch button {
+  font-size: 0.92rem;
+  padding: 4px 10px;
+  border-radius: 24px;
+  color: var(--muted);
+}
+.stat-switch button[aria-pressed="true"] {
+  color: var(--fg);
+  background: var(--paper);
+  box-shadow: 0 1px 4px #0001;
+}
+.metrics {
+  display: flex;
+  align-items: center;
+  padding-inline: 8px;
+  text-align: center;
+  row-gap: 20px;
+}
+.metrics > div {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  position: relative;
+  padding: 0 5px;
+  line-height: 1.35;
+}
+.metrics > div + div::before {
+  content: "";
+  position: absolute;
+  top: 15%;
+  bottom: 15%;
+  left: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+.metrics strong {
+  font-size: clamp(16px, 1.95cqw, 21px);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+.heat-scroller {
+  overflow: auto;
+  margin: 18px 0 10px;
+}
+.heat-grid,
+.month-axis {
+  min-width: 535px;
+  display: grid;
+  grid-template-columns: repeat(53, minmax(0, 1fr));
+  gap: clamp(2px, 0.32cqw, 4px);
+}
+.heat-grid {
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 1fr);
+}
+.heat-grid.weekly {
+  grid-template-rows: 1fr;
+  height: 122px;
+}
+.heat-grid:not(.weekly) span {
+  aspect-ratio: 1;
+}
+.heat-grid span,
+.heatmap i {
+  border-radius: clamp(2px, 0.42cqw, 5px);
+  background: color-mix(
+    in srgb,
+    var(--heat) var(--level),
+    color-mix(in srgb, var(--fg) 5%, var(--stat-surface))
+  );
+}
+.heat-grid .unreported {
+  box-shadow: inset 0 0 0 1px var(--faint);
+}
+.heat-grid span:hover {
+  outline: 1px solid var(--muted);
+  outline-offset: -1px;
+  cursor: crosshair;
+}
+.heatmap i {
+  height: 10px;
+  width: 10px;
+  border-radius: 3px;
+}
+.heatmap .caption {
+  gap: 4px;
+  font-size: 0.83rem;
+}
+.month-axis {
+  margin-top: 9px;
+  height: 22px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.legend {
+  margin-top: 14px;
+  gap: 4px;
+}
+.legend button,
+.distribution button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  gap: 7px;
+  font-size: 0.93rem;
+  color: var(--secondary);
+}
+.legend button[aria-pressed="true"],
+.distribution button[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--fg);
+}
+.usage-card :is(button, .plot-tip) i {
+  height: 10px;
+  width: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+.plot {
+  position: relative;
+  margin: 18px 6px 0;
+  cursor: crosshair;
+}
+.plot svg {
+  width: 100%;
+  height: clamp(125px, 16cqw, 172px);
+  overflow: visible;
+}
+.plot-tip {
+  position: absolute;
+  top: 0;
+  pointer-events: none;
+  max-width: 80%;
+  color: var(--fg);
+  background: var(--paper);
+  box-shadow: var(--floating-shadow);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 10px 14px;
+  font-size: 0.9rem;
+  line-height: 1.8;
+  z-index: 1;
+}
+.axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 5px;
+  font-size: 0.87rem;
+}
+.distribution {
+  display: flex;
+  align-items: center;
+  margin-top: 16px;
+  gap: clamp(18px, 5cqw, 62px);
+}
+.donut {
+  display: grid;
+  place-items: center;
+  width: clamp(135px, 17cqw, 200px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  margin: 10px 2%;
+}
+.donut > span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.18rem;
+  line-height: 1.5;
+  background: var(--stat-surface);
+  width: 74%;
+  height: 74%;
+  border-radius: 50%;
+}
+.distribution > .spacer {
+  min-width: 0;
+}
+.distribution button {
+  width: 100%;
+  padding: 10px;
+}
+.distribution strong {
+  font-weight: 520;
+}
+.distribution small {
+  min-width: 50px;
+  text-align: right;
+}
+.config .usage-empty {
+  padding: 38px 0;
+  margin: 0;
+  text-align: center;
+  color: var(--muted);
+}
+@container (max-width:760px) {
+  .metrics {
+    flex-wrap: wrap;
+  }
+  .metrics > div {
+    min-width: max(31%, min(100%, 110px));
+  }
+  .metrics > div:nth-child(4)::before {
+    display: none;
+  }
+  .usage-card {
+    padding: 16px;
+  }
+  .usage-page {
+    gap: 14px;
+  }
+}
+@container (max-width:560px) {
+  .distribution {
+    flex-direction: column;
+  }
+  .distribution > .spacer {
+    width: 100%;
+  }
+  .stat-switch button {
+    padding: 4px 9px;
+  }
+  .usage-page .metrics small,
+  .axis {
+    font-size: 0.79rem;
+  }
+}
