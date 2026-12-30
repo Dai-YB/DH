@@ -1,7 +1,7 @@
-import { createSignal, Show } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
-import { ask } from "./Confirm";
-import { ArrowUpCircle } from "lucide-solid";
+import { external } from "./browserState";
+import { ArrowUpCircle, Github } from "lucide-solid";
 import {
   api,
   attempt,
@@ -46,53 +46,55 @@ export function showUpdates() {
   setPopup("about");
   if (!release()) attempt(check());
 }
+// Leaving this panel cancels the restart authorization, even if it is
+// reopened before the download finishes. The verified cache can be reused.
+let panelId = 0;
 async function apply(update: Release) {
-  if (busy()) return;
+  if (busy() || popup() !== "about") return;
+  const id = panelId;
+  const active = () => popup() === "about" && id === panelId;
   setStatus("");
+  setBusy("准备更新…");
   try {
-    if (update.ready) {
-      setBusy("等待确认…");
-      if (
-        !(await ask(
-          `更新到 DH ${update.version}？`,
-          "重启后程序目录不变，聊天和项目将保留。",
-          "重启并更新",
-        ))
-      )
-        return;
-      await prepareRestart();
-      setBusy("正在复核发布…");
-      const current = await api<Release | null>("update_check", {
-        confirming: true,
-      });
-      setRelease(current);
-      if (!current) throw Error("该更新已不再发布，未执行安装。");
-      if (!current.ready || current.version !== update.version)
-        throw Error("发布内容已变化，请查看新版本并重新下载。");
-      // The user may have started a task or changed a draft during the network request.
-      await prepareRestart();
-      if (popup() !== "about") return;
-      setBusy("正在安装…");
-      await api("update_install", { version: current.version });
-    } else {
+    await prepareRestart();
+    if (!active()) return;
+    if (!update.ready) {
       setProgress(0);
       setBusy("下载中");
-      setRelease(
-        await api<Release>("update_download", { version: update.version }),
-      );
+      const downloaded = await api<Release>("update_download", {
+        version: update.version,
+      });
+      setRelease(downloaded);
+      if (!active()) return;
+      if (!downloaded.ready || downloaded.version !== update.version)
+        throw Error("下载内容已变化，请重新检查。");
     }
+    setBusy("正在复核发布…");
+    const current = await api<Release | null>("update_check", {
+      confirming: true,
+    });
+    setRelease(current);
+    if (!current) throw Error("该更新已不再发布，未执行安装。");
+    if (!current.ready || current.version !== update.version)
+      throw Error("发布内容已变化，请查看新版本并重新下载。");
+    if (!active()) return;
+    await prepareRestart();
+    if (!active()) return;
+    setBusy("正在安装…");
+    await api("update_install", { version: current.version });
   } catch (e) {
-    // Read local state, not a translated error string: an active job keeps the
-    // verified download, but a failed verification or launch consumes it.
-    if (update.ready)
-      setRelease(await api<Release | null>("update_status").catch(() => null));
+    setRelease(await api<Release | null>("update_status").catch(() => null));
     setStatus(String(e));
   } finally {
     setBusy("");
   }
 }
 const action = (r: Release) =>
-  busy() === "下载中" ? `${progress()}%` : r.ready ? "重启更新" : "有更新";
+  busy() === "下载中"
+    ? `${progress()}%`
+    : r.ready
+      ? "重启更新"
+      : `更新 ${r.version}`;
 export function UpdateBadge() {
   return (
     <Show when={release()}>
@@ -109,6 +111,9 @@ export function UpdateBadge() {
   );
 }
 export function Updates() {
+  onCleanup(() => {
+    panelId++;
+  });
   return (
     <div class="update-panel">
       <div class="row">
@@ -125,6 +130,23 @@ export function Updates() {
           </button>
         </Show>
       </div>
+      <div class="row update-links">
+        <button
+          onClick={() =>
+            attempt(external("https://github.com/Dai-YB/DH", "system"))
+          }
+        >
+          <Github />
+          Dai-YB/DH
+        </button>
+        <button
+          onClick={() =>
+            attempt(external("https://github.com/Dai-YB/DH/releases", "system"))
+          }
+        >
+          Releases
+        </button>
+      </div>
       <Show when={!platform.updates}>
         <small class="muted">
           {platform.os === "windows"
@@ -137,6 +159,9 @@ export function Updates() {
           <>
             <strong>新版本 {r().version}</strong>
             <div class="release-notes">{r().notes}</div>
+            <small class="muted">
+              更新将覆盖当前程序并重启，保留配置、聊天和项目。下载时关闭此面板可取消自动重启。
+            </small>
             <Show when={busy() === "下载中"}>
               <progress max={100} value={progress()} />
             </Show>
@@ -147,8 +172,8 @@ export function Updates() {
             >
               {busy() ||
                 (r().ready
-                  ? "已校验 · 重启并安装"
-                  : `下载更新 · ${(r().size / 1048576).toFixed(1)} MiB`)}
+                  ? "已校验 · 更新并重启"
+                  : `更新并重启 · ${(r().size / 1048576).toFixed(1)} MiB`)}
             </button>
           </>
         )}

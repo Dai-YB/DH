@@ -54,6 +54,7 @@ struct Active {
     started: Instant,
     summary: String,
     published_summary: usize,
+    file: Option<Value>,
     trailing: Arc<Notify>,
     command: Option<String>,
     activity: Option<Value>,
@@ -83,6 +84,7 @@ impl Active {
             started: Instant::now(),
             summary: String::new(),
             published_summary: 0,
+            file: None,
             trailing: Default::default(),
             command: None,
             activity: None,
@@ -112,6 +114,9 @@ impl Active {
             event["from"] = json!(from);
             event["part"] = json!(&self.text[from..]);
             event["phase"] = json!(self.phase);
+            if reset {
+                event["file"] = json!(self.file);
+            }
             if reset || summary_changed {
                 event["summary"] = json!(self.summary);
             }
@@ -260,6 +265,7 @@ impl Core {
             "command":a.and_then(|a|a.command.as_ref()),
             "elapsed": a.map(|a| a.started.elapsed().as_millis() as u64),
             "summary": a.map(|a| &a.summary),
+            "file":a.and_then(|a|a.file.as_ref()),
             // An idle snapshot fences off any delayed events from the previous turn.
             "revision": a.map_or_else(next_revision, |a| a.revision),
             "requests": qs.values().filter(|q|q.sid==sid).map(|q|&q.info).collect::<Vec<_>>(),
@@ -329,17 +335,22 @@ impl Core {
     fn progress(&self, sid: &str, phase: Option<&str>, part: &str) {
         self.preview(sid, phase, part, phase.is_some());
     }
-    fn file_draft(&self, sid: &str, bytes: usize) {
+    fn file_draft(&self, sid: &str, call: &provider::Call) {
+        let preview = call.file_preview();
+        let bytes = preview["bytes"].as_u64().unwrap_or(0);
+        let action = if call.name == "edit_file" {
+            "正在编辑文件"
+        } else {
+            "正在生成文件"
+        };
+        let label = if bytes < 1024 {
+            action.to_owned()
+        } else {
+            format!("{action} · {:.1} KiB", bytes as f64 / 1024.0)
+        };
         let mut map = self.active.lock().unwrap();
         let Some(a) = map.get_mut(sid) else { return };
-        let label = if bytes < 1024 {
-            "正在生成文件".to_owned()
-        } else {
-            format!("正在生成文件 · {:.1} KiB", bytes as f64 / 1024.0)
-        };
-        if label == a.phase {
-            return;
-        }
+        a.file = Some(preview);
         a.phase = label;
         if let Some(ready) = self.console.get() {
             ready.notify_one();
@@ -360,6 +371,7 @@ impl Core {
             if let Some(label) = phase {
                 a.phase = label.into();
                 a.summary.clear();
+                a.file = None;
             }
             if reset {
                 a.text.clear();
@@ -416,7 +428,7 @@ impl Core {
             0
         };
         json!({
-            "revision":a.revision, "phase":a.phase, "summary":a.summary,
+            "revision":a.revision, "phase":a.phase, "summary":a.summary,"file":a.file,
             "part":&a.text[from..], "size":a.text.len(), "from":from,
             "elapsed":a.started.elapsed().as_millis() as u64,
             "running":(!a.manual_compaction).then_some(&a.job_id)
@@ -547,9 +559,54 @@ impl Core {
             Self::interrupt(&active, sid);
         }
         drop(active);
-        self.kick(sid.into())?;
-        self.update(sid);
+        if p["op"] == "side" {
+            let target = result.as_str().context("未创建侧边聊天")?;
+            // Both queues are committed. A launch failure leaves the item recoverable.
+            let launched = self.kick(target.into());
+            self.update(target);
+            self.update(sid);
+            self.kick(sid.into())?;
+            launched?;
+        } else {
+            self.kick(sid.into())?;
+            self.update(sid);
+        }
         Ok(result)
+    }
+    // Only remove the snapshot the user confirmed. A restored, moved, missing or
+    // busy chat invalidates the entire operation, including rows already visited.
+    pub fn delete_archived(&self, ids: &[Value], project: Option<&str>) -> Result<()> {
+        ensure!(!ids.is_empty(), "请选择归档聊天");
+        #[cfg(desktop)]
+        let mut cleanup = crate::artifacts::Cleanup::default();
+        let active = self.active.lock().unwrap();
+        let mut db = self.conn();
+        let tx = db.transaction()?;
+        {
+            let mut remove = tx.prepare(
+                "DELETE FROM sessions WHERE id=?1 AND archived=1
+                 AND (?2 IS NULL OR coalesce(project,'')=?2)
+                 AND NOT EXISTS (SELECT 1 FROM queue WHERE sid=?1)",
+            )?;
+            for item in ids {
+                let sid = item.as_str().context("聊天 ID 无效")?;
+                #[cfg(desktop)]
+                cleanup.collect(&tx, sid)?;
+                ensure!(
+                    !active.contains_key(sid)
+                        && remove.execute(rusqlite::params![sid, project])? == 1,
+                    "归档列表已变化，请刷新后重试"
+                );
+            }
+        }
+        #[cfg(desktop)]
+        cleanup.exclude_shared(&tx)?;
+        tx.commit()?;
+        drop(db);
+        drop(active);
+        #[cfg(desktop)]
+        cleanup.finish(&self.data);
+        Ok(())
     }
     pub fn manage_session(&self, sid: &str, op: &str) -> Result<()> {
         // Match submit/compact lock order. A manual summary is active but has no queue row.
@@ -562,6 +619,12 @@ impl Core {
             |r| r.get(0),
         )?;
         ensure!(!busy, "请先处理待发消息");
+        #[cfg(desktop)]
+        let mut cleanup = crate::artifacts::Cleanup::default();
+        #[cfg(desktop)]
+        if op == "delete" {
+            cleanup.collect(&db, sid)?;
+        }
         let changed = match op {
             "delete" => db.execute("DELETE FROM sessions WHERE id=?", [sid])?,
             "archive" | "restore" => db.execute(
@@ -571,6 +634,12 @@ impl Core {
             _ => bail!("未知会话操作"),
         };
         ensure!(changed == 1, "聊天不存在或已删除");
+        #[cfg(desktop)]
+        if op == "delete" && cleanup.exclude_shared(&db).is_ok() {
+            drop(db);
+            drop(active);
+            cleanup.finish(&self.data);
+        }
         Ok(())
     }
     pub fn index(&self) -> Result<Value> {
@@ -1147,8 +1216,10 @@ impl Core {
                     provider::request(&self.http, m, secret, system, messages, tools, |delta| {
                         match delta {
                             provider::Output::Retry => record_request(true),
-                            provider::Output::FileDraft(bytes) if stream => {
-                                self.file_draft(sid, bytes);
+                            provider::Output::FileDraft(call)
+                                if stream && tools.iter().any(|t| t["name"] == call.name) =>
+                            {
+                                self.file_draft(sid, call);
                             }
                             provider::Output::Replace(text) if stream => {
                                 self.replace_preview(sid, text)
@@ -1319,7 +1390,9 @@ impl Core {
         Box::pin(async move {
             let main = role == "main";
             // Modes belong to this user turn only. Do not alter the session's permissions.
+            let inquiry = main && crate::crew::command_question(&job.body);
             let interview = main
+                && !inquiry
                 && (job.body.starts_with("/grill-me ") || job.body.starts_with("/plan /grill-me "));
             let planning = main && job.body.starts_with("/plan ");
             let intent = if main {
@@ -1327,7 +1400,8 @@ impl Core {
             } else {
                 delivery::Intent::Ordinary
             };
-            let read_only_mode = interview || planning || intent == delivery::Intent::Inline;
+            let read_only_mode =
+                inquiry || interview || planning || intent == delivery::Intent::Inline;
             let mut child_model;
             let m = if !main && m.magpie() {
                 child_model = m.clone();
@@ -1422,7 +1496,7 @@ impl Core {
                 && !job.sandbox
                 && !job.files_only
             {
-                tools.push(json!({"name":"save_artifact","description":"For a requested deliverable without a workspace: ask the user where to save one new UTF-8 document. Supply a short filename and complete content. Never retry cancellation.","parameters":{"type":"object","properties":{"filename":{"type":"string"},"text":{"type":"string"}},"required":["filename","text"]}}));
+                tools.push(json!({"name":"save_artifact","description":"Save a requested UTF-8 document privately in this session. Give a simple filename (html, svg, md, txt, json, csv, css, xml, yaml, tsv) and complete content. No paths.","parameters":{"type":"object","properties":{"filename":{"type":"string"},"text":{"type":"string"}},"required":["filename","text"]}}));
             }
             if read_only_mode {
                 tools.retain(|t| {
@@ -1432,7 +1506,7 @@ impl Core {
                     )
                 });
             }
-            if !m.tools {
+            if inquiry || !m.tools {
                 tools.clear()
             }
             // Only the user's leading slash command selects a skill, never a quoted
@@ -1491,14 +1565,15 @@ impl Core {
                 None
             };
             let specialty = match role {
+                "main" if inquiry => "用户在询问命令、能力或用法。根据命令后面的实际问题直接回答。/swarm 与 /team 用于分工协作，/grill-me 逐项澄清需求，/plan 制定只读计划。没有执行任何操作，不虚构结果。若尚未给出目标，询问具体需求。",
                 "main" if interview => "本轮只做需求访谈。结合上文和可读的项目资料，先自行核实能查到的事实。沿关键决策逐项追问，检验假设与取舍。每轮只问一个最关键的问题，用一次 ask 给出推荐答案和理由，等待回复再继续。没有 ask 时只输出一个问题并提示用 /grill-me 继续。需求清晰或用户要求收尾时，用简洁 Markdown 汇总已确认的决策、验收条件和未决事项，若同时指定 /plan 则附执行计划。不实施，不启动协作。",
                 "main" if planning => "本轮只读规划。结合历史决策和项目资料，用简洁 Markdown 给出目标、分步方案、依赖、风险和验收方法。只有关键阻塞才提问。不实施，不启动协作。",
                 "main" if intent == delivery::Intent::Inline => "用户要求直接给出内容。按指定格式答复，不创建文件，不执行命令，不声称已写入。",
                 "main" if destination == Some("write_file") => "在当前项目按授权使用工具实施交付。生成网页、动画或文档时直接调用 write_file 写入可用的完整文件，使用项目相对路径。覆盖已有文件前先 read_file，保留用户改动。遵守用户限制和审批结果，拒绝后不重试。验证后简述路径和结果，注明未验证项，不粘贴整份代码。",
-                "main" if destination == Some("save_artifact") => "没有项目目录。按原需求调用 save_artifact 提交完整文档和建议文件名，由用户选择位置。取消后不重试。只在工具确认写入成功后报告文件名和验证结果。",
+                "main" if destination == Some("save_artifact") => "按原需求调用 save_artifact 提交完整、自包含的文档和文件名。本机会话自动保存，无需询问目录。网页预览支持内联 CSS 和 SVG 动画，禁用脚本和外部资源。成功后简述验证结果，用 [文件名](文件名) 引用文件，不要粘贴整份代码。",
                 "main" if intent == delivery::Intent::File => "当前没有授权的文件写入工具。提供可用内容并说明未保存，不声称已创建或执行文件。",
                 "main" if !tools.is_empty() && m.limit.saturating_sub(m.output) <=8192 => "按授权使用工具实施并验证任务，简述结果。",
-                "main" if !tools.is_empty() => "按当前授权完成任务。涉及项目时先查文件和现状，使用工具实施并验证结果。复杂任务先简述计划，独立步骤可并行；关键决策缺失才提问。需交付文件时优先写成可用文件，核对后报告路径、结果和未验证项，不重复粘贴整份代码。无权限时说明限制，不虚构操作。普通问题直接回答。用简洁 Markdown，代码标注语言。",
+                "main" if !tools.is_empty() => "按当前授权完成任务。涉及项目时先查文件和现状，使用工具实施并验证结果。复杂任务先简述计划，独立步骤可并行；关键决策缺失才提问。需交付文件时优先写成可用文件，核对后报告结果和未验证项，不重复粘贴整份代码。将已确认的产物、仓库、发布页和下载地址用有意义的 Markdown 链接逐项列出，文件用项目相对路径或会话文件名，网址用实际完整地址，不猜测链接。无权限时说明限制，不虚构操作。普通问题直接回答。用简洁 Markdown，代码标注语言。",
                 "research" => {
                     "资料调研：核实可用来源，标注出处、日期和未证实内容。未经允许不联网。"
                 }
@@ -1522,6 +1597,9 @@ impl Core {
             let system = [
                 language,
                 specialty,
+                if main && !tools.is_empty() && !read_only_mode && m.limit.saturating_sub(m.output)>8192 {
+                    "按用户当前消息的实际意图行动。命令或技能只指定方式，未给出任务时先确认目标；咨询用途只回答，禁止擅自执行。长任务在首次调用工具前简述将做什么，重要进展用简短正文告知用户。无需输出内部推理。"
+                } else {""},
                 job.instructions.trim(),
                 memory.as_str(),
                 skills.trim(),
@@ -1878,9 +1956,6 @@ impl Core {
                         }
                         let (i, result, duration) = running.next().await.context("工具调度中断")?;
                         let ok = result.is_ok();
-                        let cancelled_save = result
-                            .as_ref()
-                            .is_err_and(|e| e.is::<delivery::SaveCancelled>());
                         if !ok
                             || !matches!(
                                 name.as_str(),
@@ -1911,8 +1986,15 @@ impl Core {
                         }
                         let mut text = result.unwrap_or_else(|e| format!("工具失败：{e:#}"));
                         let mut activity = json!({"name":name,"ok":ok,"duration":duration,"wait":wait.take(),"thinking":reply.thinking});
+                        #[cfg(desktop)]
+                        if ok && name == "save_artifact" {
+                            text = crate::artifacts::record(&mut activity, &text)?;
+                        }
                         if let Some(cmd) = command {
                             activity["command"] = json!(cmd);
+                            if main && !job.project.id.starts_with("folder:") {
+                                activity["project"] = json!(job.project.id);
+                            }
                             if let Ok(args) = calls[i].arguments() {
                                 if let Some(note) = args["description"]
                                     .as_str()
@@ -1980,9 +2062,6 @@ impl Core {
                             &text,
                             Some(activity),
                         )?;
-                        if cancelled_save {
-                            return Ok("已取消保存。".to_owned());
-                        }
                         if text.len() > tasks::TOOL_TEXT_LIMIT {
                             text = format!("{}\n[工具输出已缩短；用户可在本次工具活动中查看完整结果。需要更多内容时请缩小查询范围。]", context::excerpt(&text, 6000, 1900));
                         }
@@ -2047,40 +2126,15 @@ impl Core {
                     && self.app.is_some()
                     && !job.sandbox
                     && !job.files_only,
-                "未获准另存文件"
+                "未获准生成文件"
             );
-            let filename = field(&a, "filename")?;
-            let text = field(&a, "text")?;
-            validate_document(filename, text)?;
-            let choice = rfd::AsyncFileDialog::new()
-                .set_title("保存智能体生成的新文件")
-                .set_file_name(filename)
-                .save_file()
-                .await
-                .context(delivery::SaveCancelled)?;
-            let dest = choice.path();
-            let basename = dest
-                .file_name()
-                .and_then(|f| f.to_str())
-                .context("文件名无效")?;
-            validate_document(basename, text)?;
-            let folder = store::Project {
-                path: dest
-                    .parent()
-                    .and_then(|p| p.to_str())
-                    .context("目录无效")?
-                    .into(),
-                ..Default::default()
-            };
-            ws::write_local(&folder, basename, None, text, true).await?;
-            ensure!(
-                ws::read(&folder, basename).await?.as_deref() == Some(text),
-                "文件写入后校验未通过"
-            );
-            return Ok(format!(
-                "已保存并核对 {basename}（{} 字节），位置由用户选定。",
-                text.len()
-            ));
+            return crate::artifacts::save(
+                &self.data,
+                &job.sid,
+                field(&a, "filename")?,
+                field(&a, "text")?,
+            )
+            .await;
         }
         if name == "team" {
             let data = tasks::team(&self.conn(), job, &a)?;
@@ -2424,41 +2478,8 @@ impl Core {
         Ok(value)
     }
 }
-#[cfg(desktop)]
-fn validate_document(filename: &str, text: &str) -> Result<()> {
-    ensure!(
-        filename.len() <= 180
-            && !filename.starts_with('.')
-            && !filename.contains(['/', '\\', ':', '<', '>', '|', '"', '*', '?'])
-            && !filename.chars().any(char::is_control)
-            && matches!(
-                filename
-                    .rsplit_once('.')
-                    .map(|(_, ext)| ext.to_ascii_lowercase())
-                    .as_deref(),
-                Some(
-                    "html"
-                        | "htm"
-                        | "svg"
-                        | "css"
-                        | "txt"
-                        | "md"
-                        | "json"
-                        | "csv"
-                        | "xml"
-                        | "yaml"
-                        | "yml"
-                        | "tsv"
-                )
-            ),
-        "请使用简单的文档文件名，例如 index.html"
-    );
-    ensure!(
-        !text.trim().is_empty() && text.len() <= 1024 * 1024 && !text.contains('\0'),
-        "文档须为 1 MiB 以内的非空文本"
-    );
-    Ok(())
-}
+#[cfg(all(test, desktop))]
+use crate::artifacts::validate_document;
 use std::collections::BTreeMap;
 fn schemas(
     project: bool,

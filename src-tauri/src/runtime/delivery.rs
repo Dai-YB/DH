@@ -149,15 +149,6 @@ pub(super) fn missed(text: &str) -> bool {
     )
 }
 
-#[derive(Debug)]
-pub(super) struct SaveCancelled;
-
-impl std::fmt::Display for SaveCancelled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("用户取消了保存，请勿重试")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

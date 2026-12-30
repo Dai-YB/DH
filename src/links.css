@@ -68,3 +68,105 @@ span.dh-link,
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+span.dh-link[data-icon="svg"] {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M12 3v18M3 12h18M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E");
+}
+.dh-link[data-icon="svg"]::before {
+  background: #eca10e;
+}
+.dh-link[data-icon="html"]::before {
+  background: #ef5b1e;
+}
+.artifact-delivery {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 14px 0 6px;
+  border-radius: 15px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  min-width: 0;
+}
+button.artifact-card {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  padding: 13px;
+  background: transparent;
+  gap: 13px;
+  border-radius: inherit;
+  font-size: var(--content-size);
+}
+button.artifact-card.dh-link::before {
+  display: none;
+}
+button.artifact-card.dh-link:is(:hover, :focus-visible) {
+  background: var(--soft);
+  text-decoration: none;
+}
+.artifact-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
+  color: var(--muted);
+  background: var(--soft);
+}
+.artifact-symbol svg {
+  width: 24px;
+  height: 24px;
+  stroke-width: 1.5;
+}
+.artifact-meta {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+.artifact-meta strong {
+  font-weight: 500;
+}
+.artifact-meta small {
+  font-size: 0.88em;
+  color: var(--muted);
+}
+.artifact-open {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  line-height: 30px;
+  padding: 0 29px 0 11px;
+  font-size: 0.94em;
+  background: var(--paper);
+}
+.artifact-delivery .action-trigger {
+  position: absolute;
+  right: 14px;
+  padding: 0;
+  width: 27px;
+  height: 30px;
+  border-radius: 0 9px 9px 0;
+  color: var(--muted);
+}
+.artifact-delivery .action-trigger svg {
+  width: 14px;
+}
+.tool-entry > summary button.dh-link {
+  color: #006cd8;
+  color: light-dark(#006cd8, #73b7ff);
+}
+
+.tool-entry > summary button.dh-link {
+  min-width: 0;
+  display: inline-block;
+  padding: 0;
+  font-size: inherit;
+  text-align: left;
+}
+.tool-entry > summary button.dh-link::before {
+  display: none;
+}

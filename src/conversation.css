@@ -610,3 +610,75 @@
     animation: dh-stream-ink 96ms ease-out backwards;
   }
 }
+
+.command-filters {
+  flex-wrap: wrap;
+}
+.command-list strong,
+.slash-menu button span,
+.cmd-token {
+  color: light-dark(#006bd6, #62b0ff);
+}
+.slash-menu .slash-section {
+  font-weight: 600;
+  color: var(--muted);
+  font-size: 0.84rem;
+  padding: 7px 10px 3px;
+}
+.slash-menu .slash-section:not(:first-child) {
+  border-top: 1px solid var(--line);
+  margin-top: 5px;
+}
+.popover.slash-menu {
+  width: min(440px, 100%, calc(100vw - 32px));
+  max-height: min(42vh, 390px);
+  padding: 6px;
+  overscroll-behavior: contain;
+}
+.popover.slash-menu button {
+  display: grid;
+  grid-template-columns: minmax(6em, auto) minmax(0, 1fr);
+  padding: 7px 10px;
+  gap: 12px;
+  border-radius: 9px;
+}
+.slash-menu button span {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.slash-menu button small {
+  color: var(--secondary);
+}
+.entry {
+  position: relative;
+}
+.entry .cmd-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  font-family: var(--content-font);
+  font-size: var(--content-size);
+  line-height: 1.65;
+  padding: 3px 4px 3px 6px;
+  z-index: 1;
+}
+.cmd-token {
+  cursor: text;
+}
+.cmd-overlay .cmd-token {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  -webkit-text-stroke: 0.25px currentColor;
+}
+
+.project-bar:not(:has(> button, .goal-badge, .todo-anchor)) {
+  display: none;
+}
+.popover.slash-menu button > span {
+  justify-self: start;
+  text-align: left;
+}

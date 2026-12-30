@@ -1,6 +1,7 @@
 use crate::store::{field, id, Model};
 use anyhow::{bail, ensure, Context, Result};
 mod connection;
+mod file_preview;
 pub(crate) mod magpie;
 mod wire;
 use connection::{api_request, checked};
@@ -967,7 +968,14 @@ impl Reply {
 
 fn body(m: &Model, system: &str, messages: &[Value], tools: &[Value]) -> Value {
     let mut body = json!({"model":m.model,"stream":m.stream});
-    let use_effort = !m.effort.is_empty();
+    // Keep the selected level in the session and queue. Only narrow it at
+    // the protocol boundary, without a rejected request and retry.
+    let effort = match (m.protocol.as_str(), m.effort.as_str()) {
+        ("gemini", "xhigh" | "max") => "high",
+        ("chat" | "responses", "max") => "xhigh",
+        (_, level) => level,
+    };
+    let use_effort = !effort.is_empty();
     let tools:Vec<_>=tools.iter().map(|t|match m.protocol.as_str(){
         "responses"=>{let mut tool=t.clone();tool["type"]=json!("function");tool["strict"]=json!(false);tool},
         "anthropic"=>json!({"name":t["name"],"description":t["description"],"input_schema":t["parameters"]}),
@@ -990,8 +998,8 @@ fn body(m: &Model, system: &str, messages: &[Value], tools: &[Value]) -> Value {
             body["store"] = json!(false);
             body["max_output_tokens"] = json!(m.output);
             if use_effort {
-                body["reasoning"] = json!({"effort":m.effort});
-                if m.effort != "none" {
+                body["reasoning"] = json!({"effort":effort});
+                if effort != "none" {
                     body["reasoning"]["summary"] = json!("auto");
                     body["include"] = json!(["reasoning.encrypted_content"])
                 }
@@ -1004,7 +1012,7 @@ fn body(m: &Model, system: &str, messages: &[Value], tools: &[Value]) -> Value {
             }
             body["max_tokens"] = json!(m.output);
             if use_effort {
-                body["output_config"] = json!({"effort":m.effort})
+                body["output_config"] = json!({"effort":effort})
             }
         }
         "gemini" => {
@@ -1018,7 +1026,7 @@ fn body(m: &Model, system: &str, messages: &[Value], tools: &[Value]) -> Value {
             }
             if use_effort {
                 body["generationConfig"]["thinkingConfig"] =
-                    json!({"thinkingLevel":m.effort.to_ascii_uppercase()})
+                    json!({"thinkingLevel":effort.to_ascii_uppercase()})
             }
         }
         _ => {
@@ -1034,7 +1042,7 @@ fn body(m: &Model, system: &str, messages: &[Value], tools: &[Value]) -> Value {
                 "max_completion_tokens"
             }] = json!(m.output);
             if use_effort {
-                body["reasoning_effort"] = json!(m.effort)
+                body["reasoning_effort"] = json!(effort)
             }
         }
     }
@@ -1042,8 +1050,8 @@ fn body(m: &Model, system: &str, messages: &[Value], tools: &[Value]) -> Value {
 }
 
 pub enum Output<'a> {
-    // Byte count only. Partial arguments are neither executable nor public text.
-    FileDraft(usize),
+    // The UI may sample only generated file content, never raw arguments.
+    FileDraft(&'a Call),
     Thinking,
     Summary(&'a str),
     Text(&'a str),
@@ -1172,6 +1180,38 @@ async fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effort_levels_are_adapted_only_for_transport() {
+        for (protocol, pointer, top) in [
+            ("chat", "/reasoning_effort", ["xhigh", "xhigh"]),
+            ("responses", "/reasoning/effort", ["xhigh", "xhigh"]),
+            ("anthropic", "/output_config/effort", ["xhigh", "max"]),
+            (
+                "gemini",
+                "/generationConfig/thinkingConfig/thinkingLevel",
+                ["HIGH", "HIGH"],
+            ),
+        ] {
+            let mut model = Model {
+                protocol: protocol.into(),
+                ..Model::default()
+            };
+            for (i, level) in ["low", "medium", "high", "xhigh", "max"].iter().enumerate() {
+                model.effort = (*level).into();
+                model.validate_effort(level).unwrap();
+                let payload = body(&model, "", &[], &[]);
+                let expected = match i {
+                    3 | 4 => top[i - 3].to_owned(),
+                    _ if protocol == "gemini" => level.to_ascii_uppercase(),
+                    _ => (*level).to_owned(),
+                };
+                assert_eq!(payload.pointer(pointer).unwrap(), &json!(expected));
+                assert_eq!(model.effort, *level);
+            }
+            assert!(model.validate_effort("unknown").is_err());
+        }
+    }
+
     #[test]
     fn hidden_split() {
         let mut f = Visible::default();

@@ -1,8 +1,8 @@
 name: Windows release
 on:
   push:
-    # The first release uses the locally verified Windows packages.
-    tags: ["v*", "!v0.1.0"]
+    # The first two releases use locally verified Windows packages.
+    tags: ["v*", "!v0.1.0", "!v0.1.1"]
 permissions:
   contents: read
 concurrency:

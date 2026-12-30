@@ -848,3 +848,27 @@ async fn template_bindings_distinguish_provider_and_model_and_preserve_auth() {
     answer(socket, "ok").await;
     t.finish().await;
 }
+
+#[tokio::test]
+async fn independent_probes_reach_transport_before_either_returns() {
+    let t = Fixture::new().await;
+    let mut m = settings(&t.core.conn()).unwrap().models.remove(0);
+    m.stream = false;
+    let one = handle(t.core.clone(), "probe", json!({"model":m,"key":"dummy"}));
+    m.model = "second".into();
+    let two = handle(t.core.clone(), "probe", json!({"model":m,"key":"dummy"}));
+    let server = async {
+        let (first, _, a) = request(&t.server).await;
+        let (second, _, b) = request(&t.server).await;
+        assert_ne!(a["model"], b["model"]);
+        answer(second, "OK").await;
+        answer(first, "OK").await;
+    };
+    let (a, b, ()) = timeout(Duration::from_secs(8), async {
+        tokio::join!(one, two, server)
+    })
+    .await
+    .unwrap();
+    a.unwrap();
+    b.unwrap();
+}

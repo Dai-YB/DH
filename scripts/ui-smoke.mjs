@@ -99,6 +99,17 @@ function bridge() {
     window.preview = { sid, revision, text };
     listeners.get("delta")({ payload: { sid } });
   };
+  window.seedQueue = () => {
+    window.testQueue = ["原排队消息", "第二条排队消息"].map((body, i) => ({
+      body,
+      id: "queued-" + i,
+      status: "queued",
+      model: "a",
+      role: "",
+      permission: "ask",
+    }));
+    listeners.get("changed")({ payload: "one" });
+  };
   window.finishTask = (sid) =>
     listeners.get("task-completed")({ payload: { sid, ok: true } });
   window.pushChunk = (d) => listeners.get("delta")({ payload: d });
@@ -224,6 +235,8 @@ function bridge() {
         case "update_status":
           return structuredClone(window.update ?? null);
         case "update_download":
+          if (window.updateCase === "hold")
+            await new Promise((resolve) => (window.finishUpdate = resolve));
           window.update.ready = true;
           return structuredClone(window.update);
         case "update_install":
@@ -252,10 +265,14 @@ function bridge() {
         case "preferences":
           Object.assign(config, p);
           return;
+        case "exit_app":
+          return;
         case "probe":
-          if (window.stallProbe)
+          if (window.stallProbe && p.model.model === "model-a")
             await new Promise((resolve) => (window.releaseProbe = resolve));
           return `成功 · ${p.model.model}`;
+        case "probe_tools":
+          return "工具通过 · " + p.model.model;
         case "skill_install":
           return {
             name: "review",
@@ -422,7 +439,43 @@ function bridge() {
             cache: { hits: 700, input: 1000, reports: 2 },
           };
         }
+        case "artifact_read":
+          if (p.message === 3) return "本地文本";
+          return '<!doctype html><meta http-equiv="refresh" content="0;url=https://invalid.example/redirect"><style>h1{color:navy}</style><h1>会话作品</h1><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="6"><animate attributeName="cx" from="4" to="16" dur="2s" repeatCount="indefinite"/><animate attributeName="href" to="https://invalid.example/blocked"/></circle></svg><script>parent.alert(1)</script><img src="https://invalid.example/blocked"><a href="https://invalid.example/">站点</a>';
+        case "artifact_export":
+          return false;
         case "page":
+          if (window.testArtifacts && p.sid === "two")
+            return {
+              more: false,
+              queue: [],
+              items: [
+                { id: 1, kind: "user", body: "生成页面", time: 1 },
+                ...["我的 页面.html", "说明.txt"].map((path, i) => ({
+                  id: i + 2,
+                  job: "file",
+                  kind: "tool",
+                  label: "save_artifact",
+                  time: 2,
+                  body: "已核对",
+                  activity: {
+                    name: "save_artifact",
+                    ok: true,
+                    artifact: "v" + i,
+                    owner: "two",
+                    path,
+                    bytes: 256,
+                  },
+                })),
+                {
+                  id: 4,
+                  job: "file",
+                  kind: "assistant",
+                  time: 3,
+                  body: "已生成 [页面](我的 页面.html)，附说明.txt。",
+                },
+              ],
+            };
           if (window.resuming && p.sid === "one" && p.last != null)
             return { unchanged: true, todos: [], queue: [] };
           if (
@@ -494,10 +547,11 @@ function bridge() {
                         wait: 900,
                         name: "shell",
                         command: "Write-Output OK",
+                        project: "p",
                         duration: 1240,
                         ok: true,
                       },
-                      body: "OK",
+                      body: 'OK https://github.com/Dai-YB/DH/releases\n"dist/测试 文件.html" release/test.zip ../private.txt https://user:password@invalid.example/',
                     },
                     {
                       id: 4,
@@ -560,7 +614,10 @@ function bridge() {
                   ]
                 : []),
             ],
-            queue: [],
+            queue:
+              p.sid === "one" && window.testQueue
+                ? structuredClone(window.testQueue)
+                : [],
             more: false,
           };
         case "delta": {
@@ -622,6 +679,19 @@ function bridge() {
                 : [],
             waiting: [],
           };
+        case "delete_archived": {
+          for (const id of p.ids) {
+            const at = sessions.findIndex(
+              (s) =>
+                s.id === id &&
+                s.archived &&
+                (p.project === null || p.project === s.project),
+            );
+            if (at < 0) throw Error("unexpected archive scope");
+            sessions.splice(at, 1);
+          }
+          return;
+        }
         case "session": {
           const i = sessions.findIndex((s) => s.id === p.sid),
             s = sessions[i];
@@ -777,6 +847,36 @@ function bridge() {
           return;
         }
         case "queue":
+          if (window.testQueue && p.sid === "one" && p.id) {
+            const items = window.testQueue;
+            const at = items.findIndex((q) => q.id === p.id);
+            const item = items[at];
+            if (p.op === "hold") {
+              item.status = "held";
+              return item.body;
+            }
+            if (p.op === "release" || p.op === "save") {
+              if (p.op === "save") item.body = p.body;
+              item.status = "queued";
+            } else if (p.op === "first" || p.op === "move") {
+              items.splice(at, 1);
+              items.splice(
+                p.op === "first"
+                  ? 0
+                  : items.findIndex((q) => q.id === p.before),
+                0,
+                item,
+              );
+            } else if (p.op === "remove" || p.op === "side") {
+              items.splice(at, 1);
+              if (p.op === "side") {
+                sessions.push(make("side-session", item.body));
+                listeners.get("changed")({ payload: p.sid });
+                return "side-session";
+              }
+            }
+            return;
+          }
           sessions.find((s) => s.id === p.sid).paused = p.op === "pause";
           return;
         case "stop":
@@ -953,6 +1053,7 @@ try {
     await page.locator(".link-tooltip").textContent(),
     "D:\\临时项目\\资料\\测试 文件.md",
   );
+  assert.equal(await page.locator(".project-bar > button.ellipsis").count(), 0);
   await snapshot("reference-links");
   await page.mouse.move(0, 0);
   await md.locator("table").hover();
@@ -1058,18 +1159,23 @@ try {
     };
   });
   const panel = page.locator(".update-panel");
-  const download = () => click("下载更新 · 1.0 MiB", panel);
   const install = async (mode) => {
     await page.evaluate((v) => (window.updateCase = v), mode);
-    await click("已校验 · 重启并安装", panel);
-    await click(
-      mode === "cancel" ? "取消" : "重启并更新",
-      page.locator(".confirm-dialog"),
-    );
+    await panel.getByRole("button", { name: /更新并重启/ }).click();
   };
   await click("检查更新", panel);
-  await download();
-  await install("cancel");
+  await button("Dai-YB/DH", panel).waitFor();
+  await button("Releases", panel).waitFor();
+  await page
+    .locator(".update-badge")
+    .filter({ hasText: "更新 0.2.0" })
+    .waitFor();
+  await install("hold");
+  await page.waitForFunction(() => !!window.finishUpdate);
+  await escape();
+  await page.locator(".update-badge").click();
+  await page.evaluate(() => window.finishUpdate());
+  await button("已校验 · 更新并重启", panel).waitFor();
   assert.equal(
     (await calls("update_check")).filter((p) => p.confirming).length,
     0,
@@ -1080,12 +1186,10 @@ try {
   await panel.getByText(/发布内容已变化/).waitFor();
   await panel.getByText("新版本 0.3.0").waitFor();
   assert.deepEqual(await calls("update_install"), []);
-  await download();
   await install("busy");
   await panel.getByText(/仍有任务运行中/).waitFor();
   await install("corrupt");
   await panel.getByText(/更新包校验失败/).waitFor();
-  await download();
   await install("withdrawn");
   await panel.getByText(/该更新已不再发布/).waitFor();
   assert.equal(await page.locator(".update-badge").count(), 0);
@@ -1093,8 +1197,31 @@ try {
     { version: "0.3.0" },
     { version: "0.3.0" },
   ]);
+  await page.evaluate(() => {
+    window.update = {
+      version: "0.4.0",
+      notes: "正常更新",
+      size: 1048576,
+      ready: false,
+    };
+  });
+  await click("检查更新", panel);
+  await install("normal");
+  await page.waitForFunction(() =>
+    window.calls.some(
+      (c) => c.cmd === "update_install" && c.p.version === "0.4.0",
+    ),
+  );
+  assert.deepEqual(
+    (await calls("update_download")).filter((c) => c.version === "0.4.0"),
+    [{ version: "0.4.0" }],
+  );
+  await page.evaluate(() => {
+    window.update = null;
+  });
+  await click("检查更新", panel);
   console.log(
-    "PASS: update confirmation, offline, replaced, busy, corrupt and withdrawn releases",
+    "PASS: update action, close during download, offline, replaced, busy, corrupt and withdrawn releases",
   );
   await escape();
   await menu("第一条");
@@ -1380,7 +1507,9 @@ try {
   );
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.locator(".live-summary summary").click();
-  await putSummary("核对接口和返回数据");
+  await putSummary("**核对接口和返回数据**");
+  await page.locator(".live-summary[open] .summary-body strong").waitFor();
+  await snapshot("live-summary");
 
   await page
     .locator(".live-summary[open] .summary-body")
@@ -1755,6 +1884,15 @@ try {
     "Write-Output OK",
   );
   await snapshot("magpie-trace");
+  const releaseLink = page.locator('.tool-result .dh-link[data-icon="github"]');
+  assert.equal(
+    await releaseLink.innerText(),
+    "https://github.com/Dai-YB/DH/releases",
+  );
+  assert.equal(await page.locator(".tool-result .dh-link").count(), 1);
+  await releaseLink.click();
+  await button("打开网页").waitFor();
+  await escape();
   assert.deepEqual(
     await page
       .locator(".timeline, .tool-rows")
@@ -2073,7 +2211,13 @@ try {
   await page.locator("#prompt").press("Enter");
   await page.getByRole("heading", { name: "后台任务" }).waitFor();
   await escape();
-  await title("选择项目并新建聊天");
+  const workspaceChoices = page.locator(
+    '.project-bar > button:is([title="选择工作区"],[title="选择项目"])',
+  );
+  assert.equal(await workspaceChoices.count(), 0);
+  await click("新聊天");
+  assert.equal(await workspaceChoices.count(), 2);
+  await title("选择项目");
   await page.getByRole("dialog", { name: "选择项目" }).waitFor();
   const checkSearch = async (input) => {
     await input.focus();
@@ -2117,6 +2261,12 @@ try {
   console.log(
     "PASS: project search keeps one focus ring around the icon and input at both widths",
   );
+  await row("第一条").click();
+  await page.locator("article.user").first().waitFor();
+  assert.equal(await workspaceChoices.count(), 0);
+  console.log(
+    "PASS: workspace choices only in blank chats, absent from settled and reopened sessions",
+  );
   await menu("第一条");
   await click("删除聊天");
   await click("永久删除");
@@ -2156,21 +2306,55 @@ try {
   assert.equal((await calls("import_chat")).length, 0);
   await snapshot("import");
   await click("已归档的聊天");
+  await snapshot("archive-list");
+  assert.deepEqual(
+    await page.locator(".archive-controls label").evaluateAll((labels) =>
+      labels.map((label) => {
+        const center = (node) => {
+          const r = node.getBoundingClientRect();
+          return r.y + r.height / 2;
+        };
+        return (
+          Math.abs(
+            center(label.querySelector("svg")) -
+              center(label.querySelector("input,select")),
+          ) <= 1
+        );
+      }),
+    ),
+    [true, true, true],
+  );
+  await click("归档操作");
+  await click("删除全部归档聊天");
+  await click("取消", page.locator(".confirm-dialog"));
+  await page.getByLabel("聊天类型").selectOption("remote");
+  assert.equal(await page.locator(".archive-group").count(), 0);
+  await page.getByLabel("聊天类型").selectOption("*");
   await page.getByLabel("归档项目").selectOption("p");
   assert.equal(await page.locator(".archive-group").count(), 1);
-  await click("恢复");
+  await click("取消归档");
   await click("取消");
-  await click("恢复");
+  await click("取消归档");
   await click("确认恢复");
   await page.getByLabel("归档项目").selectOption("");
   await page.getByLabel("搜索归档").fill("独立归档");
   await click("删除聊天：独立归档");
   await click("取消");
+  assert.equal((await calls("delete_archived")).length, 0);
+  await click("独立会话归档操作");
+  await click("删除 1 个本地聊天");
+  await click("永久删除");
+  await page.getByText("没有匹配的归档聊天。").waitFor();
+  assert.deepEqual((await calls("delete_archived")).at(-1), {
+    ids: ["five"],
+    project: "",
+  });
   await click("返回应用");
   await row("项目归档").waitFor();
   console.log(
     "PASS: active delete, Escape, recent filters, project archives, restore, cancel",
   );
+  await click("新聊天");
   await page.locator(".project-bar button.ellipsis").click();
   await page
     .locator(".project-options button")
@@ -2246,12 +2430,17 @@ try {
     .click();
   await click("清空搜索");
   await slider.focus();
+  assert.equal(await slider.getAttribute("max"), "4");
   await slider.press("End");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "Max");
+  await slider.press("ArrowLeft");
   assert.equal(await slider.getAttribute("aria-valuetext"), "极高");
   await slider.press("ArrowLeft");
   assert.equal(await slider.getAttribute("aria-valuetext"), "高");
   await page.keyboard.press("Control+t");
   assert.equal(await slider.getAttribute("aria-valuetext"), "极高");
+  await click("重置思考强度");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "中");
   await click("选择供应商");
   await button("管理模型").waitFor();
   await snapshot("effort");
@@ -2266,8 +2455,8 @@ try {
   await page.mouse.move(...at(1));
   await page.mouse.down();
   await page.mouse.move(...at(0), { steps: 10 });
-  assert.equal(await slider.getAttribute("aria-valuetext"), "低");
-  await page.mouse.move(...at(2 / 3), { steps: 8 });
+  assert.equal(await slider.getAttribute("aria-valuetext"), "轻度");
+  await page.mouse.move(...at(0.5), { steps: 8 });
   await page.mouse.up();
   assert.equal(await slider.getAttribute("aria-valuetext"), "高");
   await page.locator(".effort-label").filter({ hasText: "高" }).waitFor();
@@ -2661,6 +2850,7 @@ try {
   await page.getByText("demo@example:/home/demo").waitFor();
   await snapshot("remote");
   await click("返回应用");
+  await click("新聊天");
   await page.locator(".project-bar button").nth(1).click();
   await setting("搜索项目").fill("demo@");
   assert.equal(await page.locator(".project-options button").count(), 1);
@@ -2812,7 +3002,13 @@ try {
   await click("编辑 model-c");
   assert.equal(await setting("上下文窗口").inputValue(), "262144");
   await setting("上下文窗口").fill("131072");
-  await page.locator(".model-options select").first().selectOption("high");
+  const defaultEffort = page.getByRole("slider", { name: "默认思考强度" });
+  await defaultEffort.press("End");
+  assert.equal(await defaultEffort.getAttribute("aria-valuetext"), "Max");
+  await click("重置思考强度");
+  assert.equal(await defaultEffort.getAttribute("aria-valuetext"), "中");
+  await defaultEffort.press("ArrowRight");
+  assert.equal(await defaultEffort.getAttribute("aria-valuetext"), "高");
   await advanced.click();
   await setting("供应商请求模板").selectOption("auto");
   assert.equal(await setting("指定模型").inputValue(), "model-c");
@@ -3171,6 +3367,46 @@ try {
     .getByText("/grill-me", { exact: true })
     .click();
   assert.equal(await composer.inputValue(), "/grill-me ");
+  await composer.fill("/");
+  await snapshot("slash-groups");
+  const leftEdges = await page
+    .locator(".slash-menu .slash-section, .slash-menu button > span")
+    .evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().x;
+      }),
+    );
+  assert.ok(
+    leftEdges.length > 5 &&
+      Math.max(...leftEdges) - Math.min(...leftEdges) <= 1,
+    String(leftEdges),
+  );
+  const slashSections = await page
+    .locator(".slash-menu .slash-section")
+    .allTextContents();
+  for (const name of [
+    "常用",
+    "协作",
+    "工作流",
+    "会话",
+    "工作区",
+    "设置",
+    "技能",
+  ])
+    assert.ok(slashSections.includes(name), name);
+  const slashNames = await page
+    .locator(".slash-menu button span")
+    .allTextContents();
+  assert.equal(new Set(slashNames).size, slashNames.length);
+  await composer.fill("/swarm 你能做什么");
+  assert.equal(
+    await page.locator(".cmd-overlay .cmd-token").innerText(),
+    "/swarm",
+  );
+  assert.equal(await page.locator(".cmd-overlay a").count(), 0);
+  await snapshot("command-token");
   await composer.fill("/swa");
   await composer.press("Tab");
   assert.equal(await composer.inputValue(), "/swarm");
@@ -3190,6 +3426,8 @@ try {
   await page.locator(".modal").waitFor();
   await escape();
   await command("/model 测试提供商/model-b");
+  await command("/effort max");
+  await page.locator(".effort-label").filter({ hasText: "Max" }).waitFor();
   await command("/effort high");
   await page.locator(".effort-label").filter({ hasText: "高" }).waitFor();
   await command("/agents");
@@ -3364,6 +3602,70 @@ try {
     "PASS: local commands, arguments, confirm permissions, no implicit send, task progress, settings and session isolation",
   );
   await page.reload();
+  await page.evaluate(() => (window.testArtifacts = true));
+  await row("第二条").click();
+  const cards = page.locator(".artifact-card");
+  await cards.nth(1).waitFor();
+  assert.equal((await calls("artifact_export")).length, 0);
+  assert.equal((await calls("artifact_read")).length, 0);
+  assert.equal(
+    await cards.first().locator(".artifact-meta small").innerText(),
+    "网站 · HTML",
+  );
+  await page.locator(".artifact-delivery .action-trigger").first().click();
+  await click("查看源码", page.locator(".action-menu"));
+  await page.locator(".artifact-source").waitFor();
+  await click("关闭工作区面板");
+  await cards.first().getByText("打开").click();
+  const previewFrame = page.locator("iframe.artifact-preview");
+  await previewFrame.waitFor();
+  assert.equal(await previewFrame.getAttribute("sandbox"), "");
+  const previewDoc = page.frameLocator("iframe.artifact-preview");
+  await previewDoc.getByText("会话作品").waitFor();
+  assert.equal(await previewDoc.locator("svg circle").count(), 1);
+  assert.equal(await previewDoc.locator("svg animate").count(), 1);
+  const circleX = () =>
+    previewDoc.locator("circle").evaluate((circle) => circle.cx.animVal.value);
+  const startX = await circleX();
+  await page.waitForTimeout(300);
+  assert.notEqual(await circleX(), startX, "SVG preview lost its motion");
+  assert.equal(
+    await previewDoc
+      .locator("script,[href],img[src],meta[http-equiv=refresh]")
+      .count(),
+    0,
+  );
+  assert.deepEqual((await calls("artifact_read")).at(-1), {
+    sid: "two",
+    message: 2,
+  });
+  await click("源码");
+  assert.ok(
+    (await page.locator(".artifact-source").innerText()).includes("<script>"),
+  );
+  await click("另存为");
+  assert.deepEqual((await calls("artifact_export")).at(-1), {
+    sid: "two",
+    message: 2,
+  });
+  await click("关闭工作区面板");
+  await page
+    .locator('.markdown .artifact-source-link[data-message="3"]')
+    .click();
+  await page
+    .locator(".artifact-source")
+    .filter({ hasText: "本地文本" })
+    .waitFor();
+  await click("关闭工作区面板");
+  await page
+    .locator('.markdown .artifact-source-link[data-message="2"]')
+    .click();
+  await previewFrame.waitFor();
+  await click("关闭工作区面板");
+  await page.evaluate(() => (window.testArtifacts = false));
+  console.log(
+    "PASS: local session file cards, inline filenames, isolated preview, explicit export",
+  );
   await page.evaluate(() => (window.testDelivery = true));
   await row("项目聊天").click();
   await page
@@ -3378,6 +3680,19 @@ try {
   assert.equal((await calls("read")).at(-1).project, "p");
   await snapshot("written-file");
   await click("关闭工作区面板");
+  await page.locator(".turn-activity.completed > summary").click();
+  await page.locator(".cmd-preview").click();
+  await page.locator(".tool-result .project-source").first().waitFor();
+  assert.deepEqual(
+    await page.locator(".tool-result .project-source").allTextContents(),
+    ["dist/测试 文件.html", "release/test.zip"],
+  );
+  await page.locator(".tool-result .project-source").first().click();
+  await page.locator("iframe.artifact-preview").waitFor();
+  await click("关闭工作区面板");
+  console.log(
+    "PASS: confirmed GitHub command links, project-only output paths and HTML preview",
+  );
   await page.evaluate(() => (window.testDelivery = false));
   console.log("PASS: open a delivered file in the matching project editor");
   await command("/agents");
@@ -3438,6 +3753,48 @@ try {
   assert.equal((await calls("send")).length, modes.length);
   console.log(
     "PASS: interview, plan, swarm and workflow alias share a session, one queued submission each",
+  );
+  await page.evaluate(() => window.seedQueue());
+  const queued = page.locator(".message-queue .queued");
+  const queueMenu = (i) => click("更多排队操作", queued.nth(i));
+  await queued.nth(1).waitFor();
+  await composer.fill("编辑前的独立草稿");
+  await queueMenu(1);
+  await snapshot("queue-menu");
+  assert.equal(
+    await page.locator(".project-bar > button:not(.reference-hint)").count(),
+    0,
+  );
+  await click("编辑消息", page.locator(".action-menu"));
+  await page.waitForFunction(
+    () => document.querySelector("#prompt").value === "第二条排队消息",
+  );
+  await composer.fill("修改后的内容");
+  await click("保存修改");
+  await queued.nth(1).getByText("修改后的内容").waitFor();
+  assert.equal(await composer.inputValue(), "编辑前的独立草稿");
+  await queueMenu(1);
+  await click("上移");
+  await queued.first().getByText("修改后的内容").waitFor();
+  await click("引导", queued.nth(1));
+  await queued.first().getByText("原排队消息").waitFor();
+  await queueMenu(0);
+  await click("关闭排队");
+  await click("取消", page.locator(".confirm-dialog"));
+  await queueMenu(0);
+  await click("在侧边聊天中打开");
+  await click("在侧边聊天中发送");
+  await button("打开完整聊天").waitFor();
+  await click("关闭侧边聊天");
+  await row("原排队消息").waitFor();
+  await queued.first().getByText("修改后的内容").waitFor();
+  await click("删除排队消息", queued.first());
+  await queued.first().waitFor({ state: "detached" });
+  assert.equal(await composer.inputValue(), "编辑前的独立草稿");
+  assert.equal((await calls("send")).length, modes.length);
+  assert.equal((await calls("stop")).length, 0);
+  console.log(
+    "PASS: edit in place, preserve draft, reorder, guide, side chat transfer, remove",
   );
   await page.evaluate(() => localStorage.clear());
   await page.reload();
@@ -3585,6 +3942,12 @@ try {
     window.pushChunk({
       sid: "one",
       phase: "正在生成文件 · 4.0 KiB",
+      file: {
+        path: "demo.html",
+        bytes: 4096,
+        edit: false,
+        excerpt: "<h2>实时草稿</h2>",
+      },
       revision: 39,
       from,
       part: "新增",
@@ -3592,6 +3955,16 @@ try {
     });
   });
   assert.equal(await page.locator(".stream-content .stream-ink").count(), 0);
+  await page
+    .locator(".draft-file strong")
+    .filter({ hasText: "demo.html" })
+    .waitFor();
+  assert.equal(
+    await page.locator(".draft-file pre").textContent(),
+    "<h2>实时草稿</h2>",
+  );
+  assert.equal(await page.locator(".draft-file h2").count(), 0);
+  await snapshot("file-progress");
   await page
     .locator(".live-activity .running-label")
     .filter({ hasText: "正在生成文件" })
@@ -3668,13 +4041,42 @@ try {
   await page.evaluate(() => (window.stallProbe = true));
   await click("测试 model-a");
   await button("停止等待").waitFor();
+  assert.equal(await button("测试 model-a").isDisabled(), true);
+  assert.equal(await button("测试 model-b").isEnabled(), true);
+  assert.equal(await button("保存供应商").isEnabled(), true);
+  await click("测试工具");
+  await page.getByText("工具通过 · model-a").waitFor();
+  await click("测试 model-b");
+  await page.getByText("成功 · model-b").waitFor();
+  assert.equal(
+    await button("测试 model-a").getAttribute("data-state"),
+    "pending",
+  );
+  assert.equal(await button("测试 model-b").getAttribute("data-state"), "ok");
+  await setting("测试模型").selectOption("model-a");
+  await button("停止等待").waitFor();
+  await page.getByText("工具通过 · model-a").waitFor();
+  assert.equal(await page.getByText("成功 · model-b").count(), 0);
+  await click("停止等待");
+  await page.evaluate(() => {
+    window.oldProbe = window.releaseProbe;
+    window.releaseProbe = undefined;
+  });
+  await click("测试 model-a");
+  await page.waitForFunction(() => !!window.releaseProbe);
+  await page.evaluate(() => window.oldProbe());
+  await button("停止等待").waitFor();
+  assert.equal(
+    await button("测试 model-a").getAttribute("data-state"),
+    "pending",
+  );
   await click("返回应用");
   await composer.waitFor();
   await page.evaluate(() => window.releaseProbe());
   assert.equal(await page.getByText("成功 · model-a").count(), 0);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: navigation during an unresolved provider probe and late response isolation",
+    "PASS: parallel connection and tool probes, model switching, cancellation and late response isolation",
   );
 } finally {
   await browser.close();

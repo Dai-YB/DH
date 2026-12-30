@@ -1,0 +1,75 @@
+.queue.message-queue {
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+  margin-bottom: 6px;
+  max-height: clamp(70px, 17vh, 174px);
+}
+.message-queue .queued {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 35px;
+}
+.message-queue .queued[draggable="true"] .spacer {
+  cursor: grab;
+}
+.message-queue .queued .spacer {
+  min-width: 0;
+  padding-inline: 4px;
+}
+.message-queue .queued button {
+  color: var(--muted);
+  padding: 5px;
+  flex-shrink: 0;
+  gap: 5px;
+}
+.message-queue .queued button:hover:not(:disabled) {
+  color: var(--fg);
+}
+.message-queue .queued button:disabled {
+  opacity: 0.6;
+}
+.message-queue .queued svg.lucide {
+  width: 15px;
+  height: 15px;
+}
+dialog.queue-side {
+  position: fixed;
+  margin: auto 12px auto auto;
+  width: min(440px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 48px);
+  color: var(--fg);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 16px;
+  box-shadow: var(--floating-shadow);
+}
+dialog.queue-side[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+dialog.queue-side::backdrop {
+  background: #16161625;
+}
+.queue-side .side-body {
+  overflow: auto;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.queue-side .side-body > .plain {
+  background: var(--soft);
+  padding: 12px;
+  margin: 0 0 14px;
+  border-radius: 12px;
+}
+.queue-side .side-body > .muted {
+  font-size: 0.92rem;
+}
+.queue-side [role="alert"] {
+  color: light-dark(#c32626, #ff908a);
+}

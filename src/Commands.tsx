@@ -50,7 +50,7 @@ import { hasBrowser, openBrowser, external } from "./browserState";
 const commands = [
   ["new", "新建聊天，保留历史"],
   ["model", "切换模型", "[供应商/模型或模型 ID]"],
-  ["effort", "选择思考强度", "[low | medium | high | xhigh]"],
+  ["effort", "选择思考强度", "[low | medium | high | xhigh | max | default]"],
   ["permissions", "切换权限", "[read | ask | full]"],
   ["agent", "当前会话调度或下一条角色", "auto · off · main · 角色名"],
   ["grill-me", "逐项澄清需求，确认验收条件", "目标"],
@@ -61,7 +61,7 @@ const commands = [
     "目标，或 board · tell 编号 内容 · cancel 编号",
   ],
   ["agents", "设置子智能体与角色模型"],
-  ["team", "分配协作任务", "人数或 auto + 目标 [ | 职责名称: 交付内容 …]"],
+  ["team", "分配协作任务", "[人数或 auto] 目标 [ | 职责名称: 交付内容 …]"],
   ["workflow", "编排工作流", "[任务描述或步骤 JSON 数组]"],
   ["flows", "管理可复用的工作流模板"],
   ["run", "运行工作流", ":模板名 参数、项目相对路径、目录或粘贴内容"],
@@ -143,36 +143,67 @@ const shortNames = Object.entries(aliases).flatMap(([name, target]) => {
   const command = builtins.find((c) => c.name === target);
   return command ? [{ ...command, name }] : [];
 });
-const groups: Record<string, string[]> = {
-  常用: [
-    "new",
-    "model",
-    "effort",
-    "permissions",
-    "search",
-    "copy",
-    "compact",
-    "usage",
-    "review",
-    "browser",
-  ],
+const groups: Record<string, readonly Name[]> = {
+  常用: ["new", "model", "effort", "permissions", "search", "compact", "help"],
   协作: [
     "grill-me",
     "plan",
     "swarm",
     "team",
+    "review",
+    "agent",
+    "agents",
     "crew",
     "tell",
     "cancel",
-    "agent",
-    "agents",
+    "recover",
+  ],
+  工作流: [
     "workflow",
     "run",
     "check",
     "flows",
-    "recover",
+    "todo",
+    "tasks",
+    "pause",
+    "resume",
+    "stop",
   ],
+  会话: [
+    "status",
+    "copy",
+    "session",
+    "log",
+    "fork",
+    "share",
+    "ref",
+    "context",
+    "memory",
+  ],
+  工作区: ["project", "files", "git", "worktree", "web", "browser", "open"],
+  设置: ["skills", "mcp", "hooks", "theme", "usage", "settings"],
 };
+const moduleOf = (name: string) => {
+  const target = Object.hasOwn(aliases, name) ? aliases[name] : name;
+  return (
+    Object.keys(groups).find((g) => groups[g].includes(target as Name)) ??
+    "技能"
+  );
+};
+const modules = Object.keys(groups);
+const ordered = modules.flatMap((g) =>
+  groups[g].flatMap((name) => builtins.filter((row) => row.name === name)),
+);
+export function commandPrefix(text: string) {
+  const match = /^\/(?:[\p{L}\p{N}_.-]{1,64})(?=\s|$)/u.exec(text);
+  if (!match) return "";
+  const key = match[0].slice(1);
+  return builtins.some((x) => x.name === key) ||
+    Object.hasOwn(aliases, key) ||
+    skillNames().includes(key)
+    ? match[0]
+    : "";
+}
 const [topic, setTopic] = createSignal("");
 export function validSkillName(name: string) {
   return (
@@ -275,7 +306,7 @@ export function slashMenu() {
     if (edit() || value.length > 80 || !/^\/[^\s/]*$/.test(value)) return [];
     const q = value.slice(1).toLowerCase();
     return [
-      ...builtins,
+      ...ordered,
       ...skills(),
       ...shortNames.filter(
         (c) =>
@@ -287,6 +318,7 @@ export function slashMenu() {
       .filter((c) => c.name.toLowerCase().startsWith(q) || c.label.includes(q))
       .sort((a, b) => Number(b.name === q) - Number(a.name === q));
   });
+  const section = (name: string) => moduleOf(name);
   const open = () => !hidden() && !popup() && !!items().length;
   let executing = false;
   async function execute(name: Name, arg = "") {
@@ -376,20 +408,12 @@ export function slashMenu() {
             }
             return;
           }
-          const level =
-            arg === "default"
-              ? "medium"
-              : m.protocol === "anthropic" && arg === "xhigh"
-                ? "max"
-                : arg;
-          if (!efforts(m.protocol).includes(level))
+          const level = arg.toLowerCase();
+          if (level !== "default" && !efforts(m.protocol).includes(level))
             return notify(
-              "支持：" +
-                efforts(m.protocol)
-                  .map((x) => (x === "max" ? "xhigh" : x))
-                  .join("、"),
+              "支持 " + efforts(m.protocol).join("、") + "、default",
             );
-          if (clear()) chooseModel(model(), level);
+          if (clear()) chooseModel(model(), level === "default" ? null : level);
           return;
         }
         case "permissions":
@@ -579,6 +603,15 @@ export function slashMenu() {
     }
     const [, raw, arg = ""] = match,
       name = raw.toLowerCase();
+    if (name === "team" && arg === "auto") {
+      notify("请在 /team auto 后输入任务");
+      return true;
+    }
+    if (!arg && skillNames().includes(raw)) {
+      input("/" + raw + " ");
+      document.getElementById("prompt")?.focus();
+      return true;
+    }
     if (name === "grill" && arg === "me") {
       attempt(execute("grill-me"));
       return true;
@@ -692,13 +725,23 @@ export function slashMenu() {
         >
           <For each={items()}>
             {(row, i) => (
-              <button
-                classList={{ active: cursor() === i() }}
-                onClick={() => pick(i())}
-              >
-                <span>/{row.name}</span>
-                <small>{row.label}</small>
-              </button>
+              <>
+                <Show
+                  when={
+                    i() === 0 ||
+                    section(items()[i() - 1]?.name) !== section(row.name)
+                  }
+                >
+                  <div class="slash-section">{section(row.name)}</div>
+                </Show>
+                <button
+                  classList={{ active: cursor() === i() }}
+                  onClick={() => pick(i())}
+                >
+                  <span>/{row.name}</span>
+                  <small>{row.label}</small>
+                </button>
+              </>
             )}
           </For>
         </div>

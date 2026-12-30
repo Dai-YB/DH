@@ -1,73 +1,3 @@
-/* The dots sit over the four label centers, with a full-width pointer target on each label. */
-.model-panel .effort-control .strength {
-  --fill: var(--accent);
-  margin-inline: calc(12.5% - 14px);
-  height: 24px;
-}
-.model-panel .effort-control .strength-track {
-  inset: 10px 12px;
-  border-radius: 2px;
-}
-.model-panel .effort-control .strength-track > div {
-  width: calc(2px + (100% - 4px) * var(--progress));
-}
-.model-panel .effort-control .strength-stops i {
-  background: var(--secondary);
-}
-.model-panel .effort-control .strength-stops i.filled {
-  background: var(--accent);
-}
-@media (forced-colors: none) {
-  .model-panel .effort-control .strength input[type="range"] {
-    height: 100%;
-    width: 100%;
-  }
-  .model-panel
-    .effort-control
-    .strength
-    input[type="range"]::-webkit-slider-thumb {
-    width: 28px;
-    height: 28px;
-    background: radial-gradient(
-      circle,
-      var(--paper) 0 5px,
-      var(--accent) 5.25px 7.5px,
-      transparent 8px
-    );
-    box-shadow: none;
-  }
-  .model-panel
-    .effort-control
-    .strength
-    input[type="range"]:active::-webkit-slider-thumb {
-    background: radial-gradient(
-      circle,
-      var(--paper) 0 5px,
-      var(--accent) 5.25px 7.5px,
-      color-mix(in srgb, var(--accent) 14%, transparent) 8px 12px,
-      transparent 12.5px
-    );
-  }
-}
-.model-panel .effort-levels {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.popover .model-panel .effort-levels button {
-  color: var(--secondary);
-  min-width: 0;
-  min-height: 27px;
-  padding: 4px 2px;
-  justify-content: center;
-  font-size: 0.88rem;
-  line-height: 1.3;
-  white-space: normal;
-}
-.popover .model-panel .effort-levels button[aria-pressed="true"] {
-  color: var(--accent);
-  font-weight: 600;
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-}
 .live-activity .activity-line:has(.live-summary) {
   align-items: flex-start;
 }
@@ -111,7 +41,7 @@
 }
 .turn-activity .timeline .thought-summary .markdown {
   font-size: inherit;
-  line-height: 1.7;
+  line-height: 1.5;
 }
 
 .written-files {
@@ -139,4 +69,76 @@
   height: 14px;
   flex: none;
   color: var(--muted);
+}
+
+.turn-activity .timeline {
+  gap: 3px;
+}
+.turn-activity .step-count {
+  font-size: 0.91em;
+  color: var(--muted);
+  margin-left: 5px;
+}
+.turn-activity .timeline .thought-summary {
+  padding-block: 2px;
+}
+.turn-activity .timeline .thought-summary .markdown {
+  padding-block: 0;
+  min-height: 0;
+}
+.turn-activity
+  .timeline
+  .thought-summary
+  .markdown
+  :is(p, h1, h2, h3, h4, h5, h6),
+.live-activity .summary-body p {
+  margin: 0;
+  line-height: 1.48;
+  font-size: inherit;
+}
+.turn-activity .timeline .thought-summary .markdown > * + *,
+.live-activity .summary-body p + p {
+  margin-top: 0.32em;
+}
+.live-activity .live-summary[open] .summary-body {
+  margin-top: 5px;
+  padding: 0 0 0 11px;
+  white-space: pre-line;
+}
+.live-activity .live-summary[open] {
+  flex: 1;
+}
+.live-activity .activity-line .work-clock {
+  margin-left: auto;
+}
+.live-activity .activity-line .running-label {
+  flex-shrink: 0;
+}
+.live-activity .draft-file {
+  margin: 7px 0 0 25px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 9px 12px;
+}
+.draft-file-title {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.draft-file-title small {
+  margin-left: auto;
+  flex: none;
+  color: var(--muted);
+}
+.live-activity .draft-file pre {
+  font:
+    0.91em/1.5 var(--code-font),
+    monospace;
+  color: var(--secondary);
+  margin: 6px 0 0;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-height: 6em;
 }

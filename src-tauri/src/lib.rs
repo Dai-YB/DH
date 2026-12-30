@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+mod artifacts;
 #[cfg(test)]
 mod behavior_tests;
 #[cfg(windows)]
@@ -323,7 +325,7 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
             | "git"
             | "shell"
             | "git_change"
-    ) || (cmd == "queue" && p["op"] == "save")
+    ) || (cmd == "queue" && (p["op"] == "save" || p["op"] == "side"))
     {
         Some(
             core.projects_gate
@@ -334,6 +336,11 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
         None
     };
     match cmd {
+        #[cfg(desktop)]
+        "artifact_read" | "artifact_export" => {
+            let message = p["message"].as_i64().context("无效的文件记录")?;
+            return artifacts::open(&core, sid, message, cmd == "artifact_export").await;
+        }
         #[cfg(desktop)]
         "worktree_add" | "worktree_remove" => {
             let result = if cmd == "worktree_add" {
@@ -851,6 +858,17 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
             p["allow"] == true,
             p["target"].clone(),
         )?,
+        "delete_archived" => {
+            let ids = p["ids"].as_array().context("请选择归档聊天")?;
+            let project = match p.get("project") {
+                Some(Value::Null) => None,
+                Some(Value::String(id)) => Some(id.as_str()),
+                _ => bail!("归档项目无效"),
+            };
+            core.delete_archived(ids, project)?;
+            core.update("");
+            return Ok(Value::Null);
+        }
         "session" => {
             let op = field(&p, "op")?;
             if op == "compact" {

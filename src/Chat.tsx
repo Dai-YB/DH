@@ -16,17 +16,13 @@ import {
   Check,
   ChevronDown,
   Folder,
-  GripVertical,
   Laptop,
   Smartphone,
   X,
   Plus,
   Square,
-  Trash2,
   SquarePen,
   Server,
-  Pause,
-  Play,
   ShieldCheck,
   ShieldAlert,
   Shield,
@@ -42,18 +38,17 @@ import {
   ListChecks,
   MessagesSquare,
 } from "lucide-solid";
-import { Activity, activities, ReplyMenu } from "./Activity";
+import { Activity, activities, ArtifactCards, ReplyMenu } from "./Activity";
 import { TurnRail } from "./TurnRail";
 import { Markdown } from "./Markdown";
 import { streamReveal } from "./streamReveal";
 import { MessageParts } from "./MessageParts";
 import { pastedId, referenceCommand, showReference } from "./References";
-import { resolveV4QueueReorderAnchor } from "./upstream/zcode/queue";
+import { Queue } from "./Queue";
 import {
   api,
   attempt,
   cfg,
-  copyText,
   copyMessage,
   compactLayout,
   mobile,
@@ -74,6 +69,7 @@ import {
   pid,
   project,
   queue,
+  queuePending,
   requestAnswer as answer,
   setRequestAnswer as setAnswer,
   role,
@@ -103,7 +99,7 @@ import {
   type PasteView,
 } from "./pasteCards";
 import "./pasteCards.css";
-import { slashMenu, skillNames } from "./Commands";
+import { commandPrefix, slashMenu, skillNames } from "./Commands";
 import { TodoButton } from "./Todos";
 import { browserOverlay } from "./browserState";
 function displayPrompt(body: string, preview = false) {
@@ -127,7 +123,12 @@ function displayPrompt(body: string, preview = false) {
     return preview ? "工作流 · 待执行" : body;
   }
 }
-function Message(props: { item: Item; atTail: boolean; pin: () => void }) {
+function Message(props: {
+  item: Item;
+  turn?: Item[];
+  atTail: boolean;
+  pin: () => void;
+}) {
   const m = props.item;
   const [full, setFull] = createSignal(false),
     [editing, setEditing] = createSignal(false);
@@ -162,13 +163,38 @@ function Message(props: { item: Item; atTail: boolean; pin: () => void }) {
         </Show>
         <Show
           when={m.kind === "assistant"}
-          fallback={<div class="plain">{content()}</div>}
+          fallback={
+            <div class="plain">
+              <Show
+                when={m.kind === "user" && commandPrefix(content())}
+                fallback={content()}
+              >
+                {(prefix) => (
+                  <>
+                    <span class="cmd-token">{prefix()}</span>
+                    {content().slice(prefix().length)}
+                  </>
+                )}
+              </Show>
+            </div>
+          }
         >
           <Show
             when={(m.parts ?? 1) > 1}
-            fallback={<Markdown text={content()} clipped={clipped()} />}
+            fallback={
+              <Markdown
+                text={content()}
+                clipped={clipped()}
+                turn={props.turn}
+              />
+            }
           >
-            <MessageParts item={m} atTail={props.atTail} pin={props.pin} />
+            <MessageParts
+              item={m}
+              turn={props.turn}
+              atTail={props.atTail}
+              pin={props.pin}
+            />
           </Show>
         </Show>
         <Show when={(m.parts ?? 1) === 1 && m.body.length > limit}>
@@ -200,6 +226,9 @@ function Message(props: { item: Item; atTail: boolean; pin: () => void }) {
               </button>
             </Show>
           </div>
+        </Show>
+        <Show when={m.kind === "assistant" && props.turn}>
+          {(turn) => <ArtifactCards items={turn()} />}
         </Show>
         <div class="msg-tools">
           <button
@@ -363,6 +392,12 @@ function History() {
     return next;
   });
   const groups = createMemo(() => activities(items()));
+  const turns = createMemo(() => {
+    const map = new Map<number, Item[]>();
+    for (const group of groups().values())
+      if (group.final) map.set(group.final.id, group.items);
+    return map;
+  });
   let scroll!: HTMLDivElement,
     follow = true,
     pinnedTop = -1,
@@ -539,6 +574,7 @@ function History() {
                 <Show when={item.kind !== "tool" && item.kind !== "progress"}>
                   <Message
                     item={item}
+                    turn={turns().get(item.id)}
                     atTail={!past() && follow && item === page.items.at(-1)}
                     pin={pinToBottom}
                   />
@@ -581,104 +617,6 @@ function History() {
         </button>
       </Show>
     </div>
-  );
-}
-function Queue() {
-  let dragged = "";
-  return (
-    <Show when={page.queue.length}>
-      <div class="queue">
-        <div class="row">
-          <span class="muted">
-            {current()?.paused ? "队列已暂停" : "等待发送"} ·{" "}
-            {page.queue.length}
-          </span>
-          <span class="spacer" />
-          <button
-            title={current()?.paused ? "恢复队列" : "暂停队列"}
-            onClick={() =>
-              attempt(queue(current()?.paused ? "resume" : "pause"))
-            }
-          >
-            {current()?.paused ? <Play /> : <Pause />}
-          </button>
-        </div>
-        <For each={page.queue}>
-          {(q) => (
-            <div
-              class="row queued"
-              draggable={q.status === "queued"}
-              onDragStart={(e) => {
-                dragged = q.id;
-                e.dataTransfer?.setData("text/plain", q.id);
-              }}
-              onDragEnd={() => (dragged = "")}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const anchor = resolveV4QueueReorderAnchor(
-                  page.queue.map((x) => ({ queueItemId: x.id })),
-                  dragged,
-                  q.id,
-                );
-                if (anchor)
-                  attempt(
-                    queue("move", anchor.queueItemId, {
-                      before: anchor.beforeQueueItemId,
-                    }),
-                  );
-                dragged = "";
-              }}
-            >
-              <GripVertical />
-              <span class="ellipsis spacer">
-                {q.status === "held" ? "编辑中 · " : ""}
-                {displayPrompt(q.body, true)}
-              </span>
-              <small>
-                {permissions[q.permission]} ·{" "}
-                {cfg.models.find((m) => m.id === q.model)?.model}
-              </small>
-              <button
-                title={tr("复制任务 ID")}
-                aria-label={tr("复制任务 ID")}
-                onClick={() => attempt(copyText(q.id))}
-              >
-                <Copy />
-              </button>
-              <Show
-                when={q.status !== "held"}
-                fallback={
-                  <button onClick={() => attempt(queue("release", q.id))}>
-                    解除
-                  </button>
-                }
-              >
-                <button
-                  title="停止当前任务并立即发送"
-                  onClick={() => attempt(queue("now", q.id))}
-                >
-                  <ArrowUpFromLine />
-                </button>
-                <button
-                  title="编辑排队消息"
-                  disabled={!!edit()}
-                  onClick={() => attempt(queue("hold", q.id))}
-                >
-                  <SquarePen />
-                </button>
-                <button
-                  title="移除消息"
-                  onClick={() => attempt(queue("remove", q.id))}
-                >
-                  <Trash2 />
-                </button>
-              </Show>
-            </div>
-          )}
-        </For>
-      </div>
-    </Show>
   );
 }
 type LocalWindow = { title: string; pid: number; window: number; born: string };
@@ -827,6 +765,12 @@ function Composer() {
   const [view, setView] = createSignal(restoreFolds(owner, body));
   const largeDraft = createMemo(() => view().visible.length >= 32768);
   const slash = slashMenu();
+  const prefix = createMemo(() => commandPrefix(view().visible));
+  let overlay!: HTMLSpanElement;
+  function alignPrefix() {
+    if (overlay)
+      overlay.style.transform = "translateY(" + -box.scrollTop + "px)";
+  }
   // Programmatic replacement resets native undo. Keep a reversible snapshot.
   let bulk:
     | {
@@ -919,13 +863,18 @@ function Composer() {
         );
         box.value = view().visible;
         box.setSelectionRange(caret, caret);
-        return notify(error);
+        notify(error);
+        return false;
       }
     }
     bulk = undefined;
     updateView(after, next);
   }
   const submit = (reverse = false) => {
+    // WebView2 automation and IMEs may commit the last character immediately before click.
+    if (box.value !== view().visible) {
+      if (typed() === false || box.value !== view().visible) return;
+    }
     if (!referenceCommand() && !slash.runExact()) attempt(send(reverse));
   };
   const toggle = (name: string) => setPopup(popup() === name ? "" : name);
@@ -972,6 +921,7 @@ function Composer() {
       setView(reset);
       box.value = reset.visible;
       box.setSelectionRange(box.value.length, box.value.length);
+      alignPrefix();
     }
     resize();
   });
@@ -1081,7 +1031,8 @@ function Composer() {
     }
   }
   const busy = () => current()?.running || !!live.phase;
-  const canSend = () => !!draft().trim() && !sending() && !attaching();
+  const canSend = () =>
+    !!draft().trim() && !sending() && !attaching() && !queuePending();
   const direct = () =>
     !!live.running && !current()?.paused && cfg.prefs.delivery === "now";
   const label = () =>
@@ -1130,34 +1081,36 @@ function Composer() {
         <Show when={!browserOverlay()}>
           <Approval />
         </Show>
-        <Queue />
+        <Queue preview={displayPrompt} />
         <div class="project-bar row">
-          <button
-            onClick={() => setPopup("projects")}
-            title={sid() ? "选择工作区并新建聊天" : "选择工作区"}
-          >
-            {project()?.host ? (
-              <Server />
-            ) : mobile ? (
-              <Smartphone />
-            ) : (
-              <Laptop />
-            )}
-            <span class="ellipsis">
-              {project()?.host || (mobile ? "此设备" : "此计算机")}
-            </span>
-          </button>
-          <button
-            class="ellipsis"
-            onClick={() => setPopup("projects")}
-            title={sid() ? "选择项目并新建聊天" : "选择项目"}
-          >
-            <Folder />
-            <span class="ellipsis">
-              {project()?.name || (!sid() ? "选择项目" : "独立会话")}
-            </span>
-            <ChevronDown size={13} />
-          </button>
+          <Show when={!sid() && !sending() && !busy() && !page.queue.length}>
+            <button
+              onClick={() => setPopup("projects")}
+              title="选择工作区"
+            >
+              {project()?.host ? (
+                <Server />
+              ) : mobile ? (
+                <Smartphone />
+              ) : (
+                <Laptop />
+              )}
+              <span class="ellipsis">
+                {project()?.host || (mobile ? "此设备" : "此计算机")}
+              </span>
+            </button>
+            <button
+              class="ellipsis"
+              onClick={() => setPopup("projects")}
+              title="选择项目"
+            >
+              <Folder />
+              <span class="ellipsis">
+                {project()?.name || "选择项目"}
+              </span>
+              <ChevronDown size={13} />
+            </button>
+          </Show>
           <span class="spacer" />
           <Show when={page.goal}>
             {(goal) => (
@@ -1201,9 +1154,12 @@ function Composer() {
         >
           <Show when={edit()}>
             <div class="row editing">
-              编辑排队消息
+              编辑排队消息 · 保存后回到原位置
               <span class="spacer" />
-              <button onClick={() => attempt(queue("release", edit()))}>
+              <button
+                disabled={queuePending() || sending()}
+                onClick={() => attempt(queue("release", edit()))}
+              >
                 取消编辑
               </button>
             </div>
@@ -1242,8 +1198,15 @@ function Composer() {
             </div>
           </Show>
           <div class="entry">
+            <span class="cmd-overlay" aria-hidden="true">
+              <span class="cmd-token" ref={overlay}>
+                {prefix()}
+              </span>
+            </span>
             <textarea
+              onScroll={alignPrefix}
               id="prompt"
+              readOnly={!!edit() && (sending() || queuePending())}
               classList={{ "large-draft": largeDraft() }}
               ref={box}
               rows={1}

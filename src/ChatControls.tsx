@@ -1,5 +1,6 @@
 import { tr } from "./locale";
 import "./agentActivity.css";
+import { EffortControl } from "./EffortControl";
 import {
   createMemo,
   createSignal,
@@ -156,64 +157,6 @@ export function ModelButtons(p: { toggle: (name: string) => void }) {
     </button>
   );
 }
-function EffortSlider() {
-  const levels = createMemo(() => efforts(selected()?.protocol || ""));
-  const [preview, setPreview] = createSignal<number>();
-  const position = () => preview() ?? Math.max(0, levels().indexOf(effort()));
-  const label = () => tr(effortName[levels()[position()]]);
-  function commit(index: number) {
-    setPreview(undefined);
-    const value = levels()[index];
-    if (value != null && value !== effort()) chooseModel(model(), value, true);
-  }
-  return (
-    <div class="effort-control">
-      <div class="row strength-title">
-        <span>{tr("思考强度")}</span>
-        <kbd>{modifier}+T</kbd>
-      </div>
-      <div
-        class="strength"
-        style={{ "--progress": position() / (levels().length - 1) }}
-      >
-        <div class="strength-track" aria-hidden="true">
-          <div />
-        </div>
-        <div class="strength-stops" aria-hidden="true">
-          <For each={levels()}>
-            {(_, i) => <i classList={{ filled: i() <= position() }} />}
-          </For>
-        </div>
-        <input
-          type="range"
-          min="0"
-          max={levels().length - 1}
-          step="1"
-          aria-label={tr("思考强度")}
-          aria-valuetext={label()}
-          value={position()}
-          onInput={(e) => setPreview(e.currentTarget.valueAsNumber)}
-          onChange={(e) => commit(e.currentTarget.valueAsNumber)}
-          onPointerCancel={() => setPreview(undefined)}
-        />
-      </div>
-      <div class="effort-levels" role="group" aria-label={tr("思考强度")}>
-        <For each={levels()}>
-          {(level, i) => (
-            <button
-              type="button"
-              aria-pressed={position() === i()}
-              onClick={() => commit(i())}
-            >
-              {tr(effortName[level])}
-            </button>
-          )}
-        </For>
-      </div>
-    </div>
-  );
-}
-
 export function ModelPicker() {
   const [query, setQuery] = createSignal("");
   const [provider, setProvider] = createSignal("");
@@ -440,7 +383,23 @@ export function ModelPicker() {
               }
               keyed
             >
-              {(_id) => <EffortSlider />}
+              {(id) => (
+                <EffortControl
+                  model={selected()!.model}
+                  protocol={selected()!.protocol}
+                  value={effort()}
+                  shortcut={modifier + "+T"}
+                  change={(value) => chooseModel(id, value, true)}
+                  locate={() => {
+                    setQuery("");
+                    const row = panel.querySelector<HTMLButtonElement>(
+                      '.provider-options [aria-pressed="true"]',
+                    );
+                    row?.focus({ preventScroll: true });
+                    row?.scrollIntoView({ block: "nearest" });
+                  }}
+                />
+              )}
             </Show>
           </>
         )}

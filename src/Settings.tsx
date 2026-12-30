@@ -1,4 +1,5 @@
 import { tr } from "./locale";
+import { ArchiveList } from "./ArchiveList";
 import { ImportChat } from "./Import";
 import { ask } from "./Confirm";
 import { validSkillName } from "./Commands";
@@ -26,7 +27,6 @@ import {
   Unplug,
   Workflow,
   Upload,
-  RotateCcw,
   Bell,
   Folder,
 } from "lucide-solid";
@@ -50,7 +50,6 @@ import {
   type Permission,
   type Preferences,
   setPopup,
-  sessionAction,
   setRole,
   setSettings,
   settings,
@@ -126,107 +125,6 @@ const mainPages = [
 ] as const;
 function update(patch: Partial<Config>) {
   return save(() => ({ ...patch, routes: { ...cfg.routes, ...patch.routes } }));
-}
-function ArchiveList() {
-  const [project, setProject] = createSignal("*"),
-    [term, setTerm] = createSignal("");
-  const projects = () => [
-    ...index.projects,
-    { id: "", name: "独立会话", path: "", host: "" },
-  ];
-  const groups = createMemo(() => {
-    const by = new Map<string, typeof index.sessions>();
-    const query = term().trim().toLowerCase();
-    for (const s of index.sessions) {
-      if (
-        !s.archived ||
-        (project() !== "*" && project() !== s.project) ||
-        !s.title.toLowerCase().includes(query)
-      )
-        continue;
-      if (!by.has(s.project)) by.set(s.project, []);
-      by.get(s.project)!.push(s);
-    }
-    return projects()
-      .filter((p) => by.has(p.id))
-      .map((p) => ({ ...p, rows: by.get(p.id)! }));
-  });
-  return (
-    <>
-      <div class="row archive-filter">
-        <select
-          aria-label="归档项目"
-          value={project()}
-          onChange={(e) => setProject(e.currentTarget.value)}
-        >
-          <option value="*">全部项目</option>
-          <For each={projects()}>
-            {(p) => (
-              <option value={p.id} title={p.path}>
-                {p.name}
-                {p.host ? ` · ${p.host}` : ""}
-              </option>
-            )}
-          </For>
-        </select>
-        <input
-          type="search"
-          aria-label="搜索归档"
-          placeholder="搜索归档标题"
-          value={term()}
-          onInput={(e) => setTerm(e.currentTarget.value)}
-        />
-      </div>
-      <For
-        each={groups()}
-        fallback={
-          <p>
-            {term() || project() !== "*"
-              ? "没有匹配的归档聊天。"
-              : "暂时没有已归档的聊天。"}
-          </p>
-        }
-      >
-        {(group) => (
-          <details open class="archive-group">
-            <summary title={group.path}>
-              {group.name} {group.host} · {group.rows.length}
-            </summary>
-            <For each={group.rows}>
-              {(s) => (
-                <Row label={s.title}>
-                  <button
-                    class="pill archive-restore"
-                    onClick={async () => {
-                      if (
-                        await ask(
-                          "恢复聊天？",
-                          `将「${s.title}」放回${group.id ? group.name : "最近聊天"}，不会重放任务。`,
-                          "确认恢复",
-                        )
-                      )
-                        attempt(sessionAction(s, "restore"));
-                    }}
-                  >
-                    <RotateCcw />
-                    {tr("恢复")}
-                  </button>
-                  <button
-                    aria-label={`删除聊天：${s.title}`}
-                    title={tr("删除聊天")}
-                    class="delete-action"
-                    onClick={() => attempt(sessionAction(s, "delete"))}
-                  >
-                    <Trash2 />
-                  </button>
-                </Row>
-              )}
-            </For>
-          </details>
-        )}
-      </For>
-    </>
-  );
 }
 function Agents() {
   const overrides = () =>

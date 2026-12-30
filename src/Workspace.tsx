@@ -519,6 +519,7 @@ function GitPane() {
   );
 }
 import { Browser } from "./Browser";
+import { ArtifactPane } from "./ArtifactPane";
 import { hasBrowser } from "./browserState";
 export function Workspace() {
   return (
@@ -558,6 +559,9 @@ export function Workspace() {
             网页
           </button>
         </Show>
+        <Show when={drawer() === "artifact"}>
+          <span class="artifact-tab">文件预览</span>
+        </Show>
         <span class="spacer" />
         <button
           title="关闭工作区面板"
@@ -569,6 +573,9 @@ export function Workspace() {
           <X />
         </button>
       </div>
+      <Show when={drawer() === "artifact"}>
+        <ArtifactPane />
+      </Show>
       <Show when={drawer() === "files"}>
         <Files />
       </Show>

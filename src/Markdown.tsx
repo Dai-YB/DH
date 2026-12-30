@@ -3,6 +3,7 @@ import { format } from "./format";
 import { tableFrame, codeFrame } from "./markdownControls";
 import DOMPurify from "dompurify";
 import { cfg } from "./state";
+import type { Item } from "./state";
 import { prepareLinks } from "./links";
 
 const allowed = [
@@ -76,6 +77,7 @@ function lines(code: HTMLElement, text: string) {
 export function Markdown(p: {
   text: string;
   clipped: boolean;
+  turn?: Item[];
   onStreamRender?: (
     source: string,
     root: HTMLElement,
@@ -151,7 +153,7 @@ export function Markdown(p: {
         RETURN_DOM_FRAGMENT: true,
       });
       if (!clean) return;
-      prepareLinks(clean);
+      prepareLinks(clean, p.turn);
       root.classList.remove("plain");
       const codes = clean.querySelectorAll<HTMLElement>("pre > code");
       for (const table of clean.querySelectorAll("table"))

@@ -12,6 +12,9 @@ import {
 } from "solid-js";
 import {
   Box,
+  Check,
+  CircleAlert,
+  LoaderCircle,
   SlidersHorizontal,
   Route,
   Star,
@@ -39,7 +42,8 @@ import {
   uuid,
   type Model,
 } from "./state";
-import { effortName, efforts, groups, protocols, providerId } from "./models";
+import { efforts, groups, protocols, providerId } from "./models";
+import { EffortControl } from "./EffortControl";
 import { RequestSettings, TemplateSelect } from "./RequestSettings";
 import { ask } from "./Confirm";
 import { protocolNeedsKey } from "./upstream/dsh/protocol-rules";
@@ -142,7 +146,56 @@ type MagpieDetection = {
   url: string;
   requires_key: boolean;
 } & Partial<Catalog>;
+type ProbeKind = "probe" | "probe_tools";
+type ProbeState = { state: "pending" | "ok" | "error"; message: string };
+const probeKinds: ProbeKind[] = ["probe", "probe_tools"];
+
+// One short-lived registry per provider, retained while switching providers.
+// A pending record is also its request identity: a discarded call can never
+// overwrite a newer test, even if the model was removed and re-added.
+function createProbes() {
+  const [results, setResults] = createSignal(new Map<string, ProbeState>());
+  const key = (id: string, kind: ProbeKind) => JSON.stringify([id, kind]);
+  const read = (id: string, kind: ProbeKind = "probe") =>
+    results().get(key(id, kind));
+  function reset(id?: string, pendingOnly = false) {
+    if (!results().size) return;
+    if (!id) return setResults(new Map());
+    const affected = probeKinds.filter((kind) => {
+      const entry = read(id, kind);
+      return entry && (!pendingOnly || entry.state === "pending");
+    });
+    if (!affected.length) return;
+    const next = new Map(results());
+    for (const kind of affected) next.delete(key(id, kind));
+    setResults(next);
+  }
+  async function run(
+    id: string,
+    kind: ProbeKind,
+    request: () => Promise<string>,
+  ) {
+    if (read(id, kind)?.state === "pending") return;
+    const k = key(id, kind);
+    const pending: ProbeState = {
+      state: "pending",
+      message: kind === "probe" ? "正在测试连接" : "正在测试工具",
+    };
+    setResults(new Map(results()).set(k, pending));
+    let result: ProbeState;
+    try {
+      result = { state: "ok", message: await request() };
+    } catch (error) {
+      result = { state: "error", message: String(error) };
+    }
+    if (results().get(k) === pending)
+      setResults(new Map(results()).set(k, result));
+  }
+  return { read, reset, run };
+}
+
 function ProviderForm(p: {
+  probes: (group: string) => ReturnType<typeof createProbes>;
   rows: Model[];
   templateRoot?: HTMLDivElement;
   plugin: boolean;
@@ -166,6 +219,9 @@ function ProviderForm(p: {
       : {}),
   };
   const group = providerId(first);
+  const probes = p.probes(group);
+  const probing = (kind: ProbeKind) =>
+    probes.read(testId(), kind)?.state === "pending";
   const initial = existing.map((m) => m.model);
   const [dirty, setDirty] = createSignal(false),
     [hidden, setHidden] = createSignal(
@@ -254,6 +310,7 @@ function ProviderForm(p: {
   const profileModel = () =>
     checked().has(profileTarget()) ? profileTarget() : selected()[0] || "";
   function updateOptions(patch: Partial<Limits>, id = editing()) {
+    probes.reset(id);
     setOptions(new Map(options()).set(id, { ...settingsFor(id), ...patch }));
     setDirty(true);
     setMessage("");
@@ -299,7 +356,7 @@ function ProviderForm(p: {
   );
   let operation = 0;
   function stopWaiting() {
-    if (!busy() || busy() === "save") return;
+    if (busy() !== "models") return;
     operation++;
     setBusy("");
   }
@@ -315,10 +372,12 @@ function ProviderForm(p: {
   });
   onCleanup(() => {
     alive = false;
+    if (dirty() || !existing.length) probes.reset();
     setProviderEdit("");
     window.removeEventListener("blur", hide);
   });
   function set<K extends keyof Model>(k: K, v: Model[K]) {
+    probes.reset();
     setDirty(true);
     setItem({
       ...item(),
@@ -344,7 +403,10 @@ function ProviderForm(p: {
     const next = new Set(checked());
     for (const id of ids)
       if (on) next.add(id);
-      else next.delete(id);
+      else {
+        next.delete(id);
+        probes.reset(id);
+      }
     setChecked(next);
     if (!next.has(editing())) setEditing("");
     if (!next.has(preferred())) setPreferred("");
@@ -359,6 +421,7 @@ function ProviderForm(p: {
     search("");
   }
   function showCatalog(result: Catalog) {
+    for (const id of selected()) if (!options().has(id)) probes.reset(id);
     setMetadata(result.metadata ?? {});
     setChoices([...new Set([...selected(), ...result.models])]);
     setFetched(true);
@@ -371,47 +434,53 @@ function ProviderForm(p: {
         : `发现 ${result.models.length} 个模型`,
     );
   }
-  async function action(
-    cmd: "models" | "probe" | "probe_tools" | "save",
-    fromRow = false,
-  ) {
+  function requestModel(model: string) {
+    const m = {
+      ...item(),
+      ...settingsFor(model),
+      id: existing.find((m) => m.model === model)?.id ?? first.id,
+      url: item().url.trim(),
+      name: item().name.trim(),
+      model,
+    };
+    if (!m.url) throw Error("请填写 API 根地址");
+    if (!m.name) m.name = new URL(m.url).hostname;
+    if (
+      protocolNeedsKey(
+        m.protocol === "gemini" ? "google-generative-ai" : m.protocol,
+      ) &&
+      !key().trim() &&
+      !m.has_key
+    )
+      throw Error("请填写 Gemini API Key");
+    return m;
+  }
+  function probe(kind: ProbeKind, model = testId()) {
+    if (busy() || !model) return;
+    setTestId(model);
+    setMessage("");
+    hide();
+    void probes.run(model, kind, () =>
+      api<string>(kind, { model: requestModel(model), key: key() }),
+    );
+  }
+  async function action(cmd: "models" | "save") {
     if (busy()) return;
     const id = ++operation;
     const current = () => alive && operation === id;
     setBusy(cmd);
-    setInline(fromRow || cmd === "models");
+    setInline(cmd === "models");
     setMessage("");
     setFailed(false);
     hide();
     try {
-      const m = {
-        ...item(),
-        ...settingsFor(testId()),
-        url: item().url.trim(),
-        name: item().name.trim(),
-        model: testId(),
-      };
-      if (!m.url) throw Error("请填写 API 根地址");
-      if (!m.name) m.name = new URL(m.url).hostname;
-      if (
-        protocolNeedsKey(
-          m.protocol === "gemini" ? "google-generative-ai" : m.protocol,
-        ) &&
-        !key().trim() &&
-        !m.has_key
-      )
-        throw Error("请填写 Gemini API Key");
+      const m = requestModel(testId());
       if (cmd === "models") {
         const result = await api<Catalog>(cmd, { model: m, key: key() });
         if (current()) showCatalog(result);
         return;
       }
       if (!m.model) throw Error("请先勾选模型，或输入模型 ID 后点击添加");
-      if (cmd !== "save") {
-        const result = await api<string>(cmd, { model: m, key: key() });
-        if (current()) setMessage(result);
-        return;
-      }
       const old = new Map(existing.map((x) => [x.model, x.id]));
       const items = selected().map((model, i) => ({
         ...m,
@@ -529,6 +598,7 @@ function ProviderForm(p: {
               value={key()}
               onInput={(e) => {
                 setDirty(true);
+                probes.reset();
                 setKey(e.currentTarget.value);
                 setMessage("");
                 hide();
@@ -688,14 +758,22 @@ function ProviderForm(p: {
                     : settingsFor(id).limit}
                 </small>
                 <button
-                  title={tr("测试连接")}
-                  aria-label={`测试 ${id}`}
-                  onClick={() => {
-                    setTestId(id);
-                    action("probe", true);
-                  }}
+                  class="model-probe"
+                  data-state={probes.read(id)?.state}
+                  title={probes.read(id)?.message ?? tr("测试连接")}
+                  aria-label={"测试 " + id}
+                  disabled={probes.read(id)?.state === "pending"}
+                  onClick={() => probe("probe", id)}
                 >
-                  <Plug />
+                  {probes.read(id)?.state === "pending" ? (
+                    <LoaderCircle />
+                  ) : probes.read(id)?.state === "ok" ? (
+                    <Check />
+                  ) : probes.read(id)?.state === "error" ? (
+                    <CircleAlert />
+                  ) : (
+                    <Plug />
+                  )}
                 </button>
                 <button
                   title="编辑模型"
@@ -793,26 +871,15 @@ function ProviderForm(p: {
                   </label>
                 )}
               </For>
-              <label>
-                默认思考强度
-                <select
-                  onChange={(e) =>
-                    updateOptions({ effort: e.currentTarget.value })
-                  }
-                >
-                  <For each={efforts(item().protocol)}>
-                    {(level) => (
-                      <option
-                        value={level}
-                        selected={settingsFor(editing()).effort === level}
-                      >
-                        {effortName[level]}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </label>
             </div>
+            <EffortControl
+              model={editing()}
+              protocol={item().protocol}
+              value={settingsFor(editing()).effort}
+              change={(value) =>
+                updateOptions({ effort: value ?? defaultLimits.effort })
+              }
+            />
             <For each={["tools", "stream", "legacy"] as const}>
               {(k) => (
                 <Show when={k !== "legacy" || item().protocol === "chat"}>
@@ -854,15 +921,38 @@ function ProviderForm(p: {
                 )}
               </For>
             </select>
-            <button class="pill" onClick={() => action("probe")}>
-              {busy() === "probe" ? "测试中…" : "测试连接"}
+            <button
+              class="pill"
+              disabled={probing("probe")}
+              onClick={() => probe("probe")}
+            >
+              {probing("probe") ? "连接测试中…" : "测试连接"}
             </button>
             <Show when={settingsFor(testId()).tools}>
-              <button class="pill" onClick={() => action("probe_tools")}>
-                {busy() === "probe_tools" ? "测试中…" : "测试工具"}
+              <button
+                class="pill"
+                disabled={probing("probe_tools")}
+                onClick={() => probe("probe_tools")}
+              >
+                {probing("probe_tools") ? "工具测试中…" : "测试工具"}
               </button>
             </Show>
           </div>
+          <For each={probeKinds}>
+            {(kind) => (
+              <Show when={probes.read(testId(), kind)}>
+                {(result) => (
+                  <div
+                    role="status"
+                    class="notice"
+                    classList={{ danger: result().state === "error" }}
+                  >
+                    {result().message}
+                  </div>
+                )}
+              </Show>
+            )}
+          </For>
           <small>
             按模型的流式设置发送短消息。工具测试单独验证调用和回传，可能产生费用。
           </small>
@@ -874,8 +964,15 @@ function ProviderForm(p: {
         </Show>
       </fieldset>
       <div class="row save-provider">
-        <Show when={busy() && busy() !== "save"}>
-          <button class="pill" onClick={stopWaiting}>
+        <Show
+          when={busy() === "models" || (!busy() && probeKinds.some(probing))}
+        >
+          <button
+            class="pill"
+            onClick={() =>
+              busy() === "models" ? stopWaiting() : probes.reset(testId(), true)
+            }
+          >
             停止等待
           </button>
         </Show>
@@ -974,6 +1071,19 @@ function ProviderForm(p: {
 }
 
 export function Models() {
+  const probes = new Map<string, ReturnType<typeof createProbes>>();
+  function providerProbes(group: string) {
+    let registry = probes.get(group);
+    if (!registry) {
+      registry = createProbes();
+      probes.set(group, registry);
+    }
+    return registry;
+  }
+  onCleanup(() => {
+    for (const registry of probes.values()) registry.reset();
+    probes.clear();
+  });
   const providers = createMemo(() => groups(cfg.models));
   let dialog!: HTMLDialogElement;
   let active = true;
@@ -1145,6 +1255,7 @@ export function Models() {
         >
           {(rows) => (
             <ProviderForm
+              probes={providerProbes}
               templateRoot={templateRoot()}
               rows={rows}
               plugin={plugin()}

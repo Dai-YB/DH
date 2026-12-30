@@ -8,6 +8,13 @@ export const language = () =>
     : cfg.prefs.locale;
 
 const en: Record<string, string> = {
+  网站: "Website",
+  矢量图: "Vector image",
+  打开: "Open",
+  文件操作: "File actions",
+  查看源码: "View source",
+  在项目中编辑: "Edit in project",
+  另存为: "Save as",
   工具权限: "Tool permissions",
   用时: "Elapsed",
   自动换行: "Wrap lines",
@@ -74,6 +81,9 @@ const en: Record<string, string> = {
   默认: "Default",
   最低: "Minimal",
   低: "Low",
+  轻度: "Low",
+  重置思考强度: "Reset reasoning effort",
+  默认思考强度: "Default reasoning effort",
   中: "Medium",
   高: "High",
   极高: "Extra high",

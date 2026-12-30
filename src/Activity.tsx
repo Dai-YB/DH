@@ -1,6 +1,8 @@
 import { language, tr } from "./locale";
 import "./agentActivity.css";
-import { bindWrittenFile } from "./links";
+import { bindWrittenFile, bindArtifact, commandOutput } from "./links";
+import { ActionMenu } from "./ActionMenu";
+import { artifact, openPreview, previewable } from "./artifacts";
 import { Markdown } from "./Markdown";
 import { hasBrowser, openBrowser, external } from "./browserState";
 import { MessageParts } from "./MessageParts";
@@ -15,6 +17,11 @@ import {
 } from "solid-js";
 import {
   ChevronRight,
+  ChevronDown,
+  Globe,
+  Download,
+  CodeXml,
+  Image as ImageIcon,
   CircleAlert,
   Copy,
   Ellipsis,
@@ -37,6 +44,7 @@ import {
   live,
   sending,
   pid,
+  showWrittenFile,
   type Item,
 } from "./state";
 
@@ -112,7 +120,7 @@ const names: Record<string, string> = {
   read_lines: "已按行读取",
   edit_file: "已局部编辑",
   write_file: "已编辑",
-  save_artifact: "已另存文档",
+  save_artifact: "已生成文件",
   shell: "已执行命令",
   git: "已查看 Git",
   delegate: "已委派子任务",
@@ -150,7 +158,10 @@ function summary(items: Item[]) {
     )
       reads++;
     else if (a?.name === "shell" || a?.name === "git") commands++;
-    else if ((a?.name === "write_file" || a?.name === "edit_file") && a.path)
+    else if (
+      a?.path &&
+      ["write_file", "edit_file", "save_artifact"].includes(a.name || "")
+    )
       paths.add(a.path);
     else other++;
   }
@@ -236,7 +247,7 @@ function ToolRow(p: { item: Item }) {
   const icon =
     a?.ok === false ? (
       <CircleAlert />
-    ) : a?.name === "write_file" || a?.name === "edit_file" ? (
+    ) : ["write_file", "edit_file", "save_artifact"].includes(a?.name || "") ? (
       <Pencil />
     ) : a?.path != null ? (
       <Search />
@@ -280,9 +291,31 @@ function ToolRow(p: { item: Item }) {
             {(path) => (
               <>
                 <FileMark path={path()} />
-                <strong class="ellipsis" title={path()}>
-                  {path().split(/[\\/]/).pop()}
-                </strong>
+                <Show
+                  when={
+                    artifact(m) ||
+                    (a?.ok &&
+                      a.project === pid() &&
+                      !!a.project &&
+                      (a.name === "write_file" || a.name === "edit_file"))
+                  }
+                  fallback={
+                    <strong class="ellipsis" title={path()}>
+                      {path().split(/[\\/]/).pop()}
+                    </strong>
+                  }
+                >
+                  <button
+                    class="ellipsis"
+                    ref={(el) =>
+                      artifact(m)
+                        ? bindArtifact(el, m)
+                        : bindWrittenFile(el, path())
+                    }
+                  >
+                    {path().split(/[\\/]/).pop()}
+                  </button>
+                </Show>
               </>
             )}
           </Show>
@@ -325,7 +358,13 @@ function ToolRow(p: { item: Item }) {
           </div>
           <Show
             when={search()?.length}
-            fallback={<pre>{(full() ?? m.body) || "无输出"}</pre>}
+            fallback={
+              <pre>
+                {a?.name === "shell" || a?.name === "git"
+                  ? commandOutput((full() ?? m.body) || "无输出", a.project)
+                  : (full() ?? m.body) || "无输出"}
+              </pre>
+            }
           >
             <For each={search()}>
               {(result) => (
@@ -425,6 +464,15 @@ function Timeline(p: { items: Item[]; expanded?: boolean }) {
         rows = undefined;
         continue;
       }
+      if (
+        ["write_file", "edit_file", "save_artifact"].includes(
+          m.activity?.name || "",
+        )
+      ) {
+        groups.set(m.id, [m]);
+        rows = undefined;
+        continue;
+      }
       if (!rows) groups.set(m.id, (rows = []));
       rows.push(m);
     }
@@ -475,17 +523,118 @@ function Timeline(p: { items: Item[]; expanded?: boolean }) {
             </Show>
             <Show when={tools().get(m.id)}>
               {(rows) => (
-                <ToolGroup
-                  items={rows()}
-                  expanded={p.expanded}
-                  latest={rows().at(-1) === p.items.at(-1)}
-                />
+                <Show when={rows().length > 1} fallback={<ToolRow item={m} />}>
+                  <ToolGroup
+                    items={rows()}
+                    expanded={p.expanded}
+                    latest={rows().at(-1) === p.items.at(-1)}
+                  />
+                </Show>
               )}
             </Show>
           </>
         )}
       </For>
     </div>
+  );
+}
+
+export function ArtifactCards(p: { items: Item[] }) {
+  const targets = createMemo(() => {
+    const cards = new Map<string, Item>();
+    for (const item of p.items) {
+      const a = item.activity;
+      if (artifact(item)) cards.set("message:" + item.id, item);
+      else if (
+        a?.ok &&
+        a.project &&
+        a.project === pid() &&
+        a.path &&
+        (a.name === "write_file" || a.name === "edit_file") &&
+        previewable(a.path)
+      )
+        cards.set(a.path, item);
+    }
+    return Array.from(cards.values());
+  });
+  return (
+    <For each={targets()}>
+      {(item) => {
+        const a = item.activity!;
+        const path = a.path!;
+        const local = !!artifact(item);
+        const name = path.split(/[\\/]/).pop()!;
+        const html = /\.html?$/i.test(name);
+        const svg = /\.svg$/i.test(name);
+        const type = html
+          ? tr("网站") + " · HTML"
+          : svg
+            ? tr("矢量图") + " · SVG"
+            : tr("文件") + " · " + (name.split(".").pop() || "").toUpperCase();
+        return (
+          <div class="artifact-delivery">
+            <button
+              class="artifact-card"
+              aria-label={tr("打开") + " " + name}
+              ref={(el) =>
+                local ? bindArtifact(el, item) : bindWrittenFile(el, path)
+              }
+            >
+              <span class="artifact-symbol">
+                {html ? <Globe /> : svg ? <ImageIcon /> : <FileCode2 />}
+              </span>
+              <span class="artifact-meta">
+                <strong class="ellipsis">{name}</strong>
+                <small class="ellipsis">{type}</small>
+              </span>
+              <span class="artifact-open">{tr("打开")}</span>
+            </button>
+            <ActionMenu
+              label={tr("文件操作") + " " + name}
+              icon={<ChevronDown />}
+            >
+              <Show when={html || svg}>
+                <button
+                  onClick={() =>
+                    attempt(
+                      openPreview(
+                        path,
+                        local ? "" : a.project!,
+                        local ? item.id : undefined,
+                        true,
+                      ),
+                    )
+                  }
+                >
+                  <CodeXml />
+                  {tr("查看源码")}
+                </button>
+              </Show>
+              <Show
+                when={local}
+                fallback={
+                  <button onClick={() => showWrittenFile(a.project!, { path })}>
+                    <Pencil />
+                    {tr("在项目中编辑")}
+                  </button>
+                }
+              >
+                <button
+                  onClick={() =>
+                    attempt(
+                      api("artifact_export", { sid: sid(), message: item.id }),
+                    )
+                  }
+                >
+                  <Download />
+                  {tr("另存为")}
+                </button>
+              </Show>
+            </ActionMenu>
+          </div>
+        );
+      }}
+    </For>
   );
 }
 
@@ -502,7 +651,7 @@ export function Activity(p: { group: Turn }) {
         a.project === pid() &&
         a.path
       )
-        paths.add(a.path);
+        if (!previewable(a.path)) paths.add(a.path);
     }
     return [...paths].slice(-4);
   });
@@ -512,6 +661,7 @@ export function Activity(p: { group: Turn }) {
       fallback={
         <div class="turn-activity underway">
           <Timeline items={p.group.items} />
+          <ArtifactCards items={p.group.items} />
         </div>
       }
     >
@@ -534,6 +684,9 @@ export function Activity(p: { group: Turn }) {
             <span class="action-duration" title={stats() || undefined}>
               {tr("用时")} {duration(p.group.elapsed!)}
             </span>
+            <Show when={stats()}>
+              <span class="step-count ellipsis">{stats()}</span>
+            </Show>
           </Show>
           <ChevronRight class="disclose" />
         </summary>
@@ -637,7 +790,7 @@ const phases: Record<string, string> = {
   read_lines: "正在按行读取",
   edit_file: "正在局部编辑",
   write_file: "正在写入文件",
-  save_artifact: "等待选择保存位置",
+  save_artifact: "正在保存文件",
   shell: "正在执行命令",
   git: "正在查看 Git",
   mcp: "正在调用 MCP",
@@ -712,6 +865,46 @@ function WorkClock(p: { visible: boolean }) {
     </Show>
   );
 }
+// Keep the streaming summary text-only. Render inline emphasis without
+// invoking the Markdown worker again for each token.
+function LiveSummary() {
+  const lines = createMemo(() => (live.summary || "").trim().split(/\n\s*\n/g));
+  return (
+    <For each={lines()}>
+      {(line) => (
+        <p>
+          <For each={line.split("**")}>
+            {(part, i) => (i() % 2 ? <strong>{part}</strong> : part)}
+          </For>
+        </p>
+      )}
+    </For>
+  );
+}
+function FileProgress() {
+  const name = () => live.file?.path?.split(/[\\/]/).pop();
+  const sample = createMemo(
+    () => live.file?.excerpt?.trimEnd().split("\n").slice(-4).join("\n") || "",
+  );
+  return (
+    <section
+      class="draft-file"
+      aria-label={language() === "en" ? "File in progress" : "文件生成预览"}
+    >
+      <div class="draft-file-title">
+        <Pencil size={14} />
+        <strong class="ellipsis" title={live.file?.path}>
+          {name() || (language() === "en" ? "File" : "文件")}
+        </strong>
+        <small>{language() === "en" ? "Draft" : "草稿"}</small>
+      </div>
+      <Show when={sample()}>
+        <pre dir="ltr">{sample()}</pre>
+      </Show>
+    </section>
+  );
+}
+
 export function LiveActivity() {
   let line!: HTMLDivElement;
   const [visible, setVisible] = createSignal(!document.hidden);
@@ -733,9 +926,11 @@ export function LiveActivity() {
     if (live.requests.length)
       return live.requests[0].kind === "ask" ? "等待你的回复" : "等待授权";
     const label = live.phase || "";
-    if (label.startsWith("正在生成文件"))
+    if (/^正在(生成|编辑)文件/.test(label))
       return language() === "en"
-        ? label.replace("正在生成文件", "Preparing file")
+        ? label
+            .replace("正在生成文件", "Preparing file")
+            .replace("正在编辑文件", "Editing file")
         : label;
     if (live.text) return "正在生成";
     if (
@@ -748,7 +943,10 @@ export function LiveActivity() {
   });
   const preview = createMemo(() => {
     const summary = live.summary?.trimEnd() || "";
-    return summary.slice(summary.lastIndexOf("\n") + 1).trimStart();
+    return summary
+      .slice(summary.lastIndexOf("\n") + 1)
+      .trimStart()
+      .replace(/\*\*/g, "");
   });
   return (
     <div class="turn-activity live-activity">
@@ -776,11 +974,16 @@ export function LiveActivity() {
               </span>
               <ChevronRight class="disclose" />
             </summary>
-            <div class="summary-body">{live.summary}</div>
+            <div class="summary-body">
+              <LiveSummary />
+            </div>
           </details>
         </Show>
         <WorkClock visible={visible()} />
       </div>
+      <Show when={live.file && (live.file.path || live.file.excerpt)}>
+        <FileProgress />
+      </Show>
       <Show when={activeCommand()}>
         <CurrentCommand />
       </Show>

@@ -248,8 +248,7 @@ pub(super) async fn read(
             if reply.summary.text.len() > prior_summary {
                 emit(Output::Summary(&reply.summary.text[prior_summary..]));
             }
-            // Inspect a single call without parsing or copying partial JSON.
-            // Publish size updates at most twice per second for a long write.
+            // Bound file preview updates independently of assistant text deltas.
             if !reply.done {
                 if let Some((&index, call)) = reply.calls.last_key_value() {
                     if matches!(
@@ -259,9 +258,10 @@ pub(super) async fn read(
                         let bytes = call.args.len();
                         if draft.is_none_or(|(prev, seen, at)| {
                             index != prev
-                                || (bytes > seen && at.elapsed() >= Duration::from_millis(500))
+                                || (bytes > seen
+                                    && (seen == 0 || at.elapsed() >= Duration::from_millis(180)))
                         }) {
-                            emit(Output::FileDraft(bytes));
+                            emit(Output::FileDraft(call));
                             draft = Some((index, bytes, std::time::Instant::now()));
                         }
                     }

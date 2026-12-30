@@ -144,14 +144,56 @@ fn ordered_duties(text: &str, count: usize) -> Option<Vec<&str>> {
     (duties.len() == count).then_some(duties)
 }
 
+// Classify the user's own leading request, never quoted text or a skill body.
+// An informational question can be answered by the main model without opening
+// the execution toolset or paying for a separate model classification pass.
+pub(crate) fn command_question(body: &str) -> bool {
+    let Some((cmd, args)) = body.trim_start().split_once(char::is_whitespace) else {
+        return false;
+    };
+    if !cmd.starts_with('/')
+        || cmd[1..].contains('/')
+        || matches!(cmd, "/run" | "/workflow" | "/run-workflow")
+    {
+        return false;
+    }
+    let mut goal = args.trim();
+    if let Some((first, rest)) = goal.split_once(char::is_whitespace) {
+        if (matches!(cmd, "/team" | "/swarm")
+            && (first == "auto" || first.parse::<usize>().is_ok()))
+            || (cmd == "/grill" && first == "me")
+            || (cmd == "/plan" && first == "/grill-me")
+        {
+            goal = rest.trim_start();
+        }
+    }
+    static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?i)^(?:(?:请问|请介绍一下|请告诉我|我想知道|我想问一下|问一下|问你|说说|先说说|先告诉我|我想问问)[，,、 ]*)?(?:(?:你们?|这(?:个|条)(?:命令|功能|模式|技能)?|该命令|蜂群(?:模式)?|这|它|你这个命令)?(?:是做什么|是干(?:啥|什么)|干啥|干什么|会干|能(?:做|干)(?:啥|什么)|有什么用|有什么功能|是啥|是什么|能做哪些|怎么用|如何使用|怎么使用|有什么区别|是谁|在干嘛|是干嘛|能干嘛|干嘛|有啥用|有什么能力|怎么工作|能帮我做什么)|what (?:is|are|do you|can you|does)\b|how (?:do i|to use|does (?:it|this))\b|who are you\b|help(?:\s*[?？]?$|\s+with this command)|(?:只回答|只解释|仅解释|仅咨询|不要执行|先别执行|先不执行|别启动|不要启动|不要操作|do not execute|explain only))"
+    ).unwrap()
+    });
+    QUESTION.is_match(goal)
+        || matches!(
+            goal,
+            "介绍一下" | "介绍下" | "用法" | "帮助" | "help?" | "?" | "？"
+        )
+}
+
 pub fn intent(body: &str, smart: bool, project: bool) -> Result<Intent<'_>> {
     let body = body.trim();
     let (cmd, arg) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
+    if command_question(body) {
+        return Ok(Intent::Solo);
+    }
     if matches!(cmd, "/team" | "/swarm") {
         let arg = arg.trim();
+        ensure!(!arg.is_empty(), "请在命令后填写任务目标");
+        if SOLO.is_match(&arg[..arg.floor_char_boundary(1024)]) {
+            return Ok(Intent::Solo);
+        }
         let (head, rest) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
         let (count, rest) =
-            if cmd == "/team" || head == "auto" || head.bytes().all(|b| b.is_ascii_digit()) {
+            if head == "auto" || head.bytes().all(|b| b.is_ascii_digit()) || number(head).is_ok() {
                 (head, rest)
             } else {
                 ("auto", arg)
@@ -815,4 +857,38 @@ mod tests {
             assert!(check_write("src", path).is_err());
         }
     }
+}
+
+#[test]
+fn command_questions_do_not_start_teams() {
+    for text in [
+        "/swarm 你是干啥的？",
+        "/team auto 你能做什么",
+        "/team 3 how do I use this?",
+        "/grill-me 这个命令怎么用",
+        "/plan 只回答这个问题",
+        "/swarm 先别执行，请解释一下",
+        "/my-skill 你在干嘛",
+    ] {
+        assert!(command_question(text), "{text}");
+        assert!(matches!(intent(text, true, true).unwrap(), Intent::Solo));
+    }
+    assert!(matches!(
+        intent("/team 审查登录模块", true, true).unwrap(),
+        Intent::Team {
+            goal: "审查登录模块",
+            ..
+        }
+    ));
+    assert!(matches!(
+        intent("/swarm 2 查找 BUG", true, true).unwrap(),
+        Intent::Team { count: 2, .. }
+    ));
+    assert!(matches!(
+        intent("/swarm 不要调用子智能体，直接回答", true, true).unwrap(),
+        Intent::Solo
+    ));
+    assert!(intent("/swarm", true, true).is_err());
+    assert!(intent("/team auto", true, true).is_err());
+    assert!(!command_question("/swarm 分析为什么命令没有生效？"));
 }

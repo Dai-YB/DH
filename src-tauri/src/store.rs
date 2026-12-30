@@ -57,11 +57,11 @@ impl Model {
     }
     pub fn validate_effort(&self, level: &str) -> Result<()> {
         ensure!(
-            matches!(level, "" | "low" | "medium" | "high")
+            matches!(level, "" | "low" | "medium" | "high" | "xhigh" | "max")
                 || match self.protocol.as_str() {
-                    "anthropic" => level == "max",
-                    "gemini" => matches!(level, "minimal" | "xhigh"),
-                    _ => matches!(level, "none" | "minimal" | "xhigh"),
+                    "anthropic" => false,
+                    "gemini" => level == "minimal",
+                    _ => matches!(level, "none" | "minimal"),
                 },
             "当前协议不支持该思考强度"
         );
@@ -365,6 +365,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, sid TEXT REFERENCES sessions ON DELETE CASCADE, kind TEXT, body TEXT, label TEXT, job TEXT, created INTEGER DEFAULT(unixepoch()));
     CREATE INDEX IF NOT EXISTS thread ON messages(sid,id);
     CREATE INDEX IF NOT EXISTS turn_nav ON messages(sid,id) WHERE kind='user';
+    CREATE INDEX IF NOT EXISTS artifact_messages ON messages(sid) WHERE kind='tool' AND label='save_artifact';
     CREATE TABLE IF NOT EXISTS turn_bookmarks(message INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, sid TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE);
     CREATE INDEX IF NOT EXISTS turn_bookmarks_session ON turn_bookmarks(sid,message);
     CREATE INDEX IF NOT EXISTS by_job ON messages(job,sid,id);
@@ -473,7 +474,7 @@ pub fn project(c: &Connection, pid: &str) -> Result<Project> {
 }
 pub fn index(c: &Connection) -> Result<Value> {
     let projects=c.prepare_cached("SELECT p.id,p.name,p.host,p.path,w.branch,w.source,w.base FROM projects p LEFT JOIN worktrees w ON w.project=p.id ORDER BY p.rowid DESC")?.query_map([],|r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"host":r.get::<_,String>(2)?,"path":r.get::<_,String>(3)?,"branch":r.get::<_,Option<String>>(4)?,"source":r.get::<_,Option<String>>(5)?,"base":r.get::<_,Option<String>>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let sessions=c.prepare_cached("SELECT s.id,title,coalesce(project,''),s.model,archived,paused,EXISTS(SELECT 1 FROM queue WHERE sid=s.id AND status='running'),(SELECT count(*) FROM queue WHERE sid=s.id AND status!='running'),cutoff,effort,pinned,unread,imported,auto_delegate FROM sessions s ORDER BY pinned DESC,updated DESC,rowid DESC")?.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"project":r.get::<_,String>(2)?,"model":r.get::<_,String>(3)?,"archived":r.get::<_,bool>(4)?,"paused":r.get::<_,bool>(5)?,"running":r.get::<_,bool>(6)?,"pending":r.get::<_,i64>(7)?,"cutoff":r.get::<_,i64>(8)?,"effort":r.get::<_,Option<String>>(9)?,"pinned":r.get::<_,bool>(10)?,"unread":r.get::<_,bool>(11)?,"imported":r.get::<_,bool>(12)?,"auto_delegate":r.get::<_,bool>(13)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let sessions=c.prepare_cached("SELECT s.id,title,coalesce(project,''),s.model,archived,paused,EXISTS(SELECT 1 FROM queue WHERE sid=s.id AND status='running'),(SELECT count(*) FROM queue WHERE sid=s.id AND status!='running'),cutoff,effort,pinned,unread,imported,auto_delegate,updated FROM sessions s ORDER BY pinned DESC,updated DESC,rowid DESC")?.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"project":r.get::<_,String>(2)?,"model":r.get::<_,String>(3)?,"archived":r.get::<_,bool>(4)?,"paused":r.get::<_,bool>(5)?,"running":r.get::<_,bool>(6)?,"pending":r.get::<_,i64>(7)?,"cutoff":r.get::<_,i64>(8)?,"effort":r.get::<_,Option<String>>(9)?,"pinned":r.get::<_,bool>(10)?,"unread":r.get::<_,bool>(11)?,"imported":r.get::<_,bool>(12)?,"auto_delegate":r.get::<_,bool>(13)?,"updated":r.get::<_,Option<i64>>(14)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"projects":projects,"sessions":sessions}))
 }
 // Keep the trajectory lightweight: only persisted visible messages, never wire payloads or private reasoning.
@@ -833,7 +834,7 @@ pub fn edit_queue(c: &mut Connection, p: &Value) -> Result<Value> {
         "hold" => {
             let s: String = tx
                 .query_row(
-                    "SELECT body FROM queue WHERE id=? AND sid=? AND status!='running'",
+                    "SELECT body FROM queue WHERE id=? AND sid=? AND status='queued'",
                     params![q, sid],
                     |r| r.get(0),
                 )
@@ -898,6 +899,25 @@ pub fn edit_queue(c: &mut Connection, p: &Value) -> Result<Value> {
             "UPDATE queue SET status='queued' WHERE id=? AND sid=? AND status='held'",
             params![q, sid],
         )?,
+        "side" => {
+            // Move the held row in one transaction. Keep the original model, permission,
+            // safety bounds and project root even if preferences have changed since.
+            let target = id();
+            let inserted = tx.execute(
+                "INSERT INTO sessions(id,title,project,model,updated,file_root,auto_delegate,effort)
+                 SELECT ?1,substr(trim(q.body),1,34),s.project,q.model,unixepoch('subsec')*1000,
+                        s.file_root,s.auto_delegate AND q.auto_delegate,q.effort
+                 FROM sessions s JOIN queue q ON q.sid=s.id
+                 WHERE s.id=?2 AND q.id=?3 AND q.status='held' AND NOT s.archived",
+                params![target, sid, q],
+            )?;
+            ensure!(inserted == 1, "排队消息已变化");
+            result = json!(target);
+            tx.execute(
+                "UPDATE queue SET sid=?,status='queued',pos=0 WHERE sid=? AND id=? AND status='held'",
+                params![target, sid, q],
+            )?
+        }
         "move" => {
             let mut order = tx
                 .prepare("SELECT id FROM queue WHERE sid=? AND status!='running' ORDER BY pos")?
@@ -929,13 +949,13 @@ pub fn edit_queue(c: &mut Connection, p: &Value) -> Result<Value> {
             tx.execute("UPDATE queue SET pos=(SELECT min(pos)-1 FROM queue WHERE sid=?) WHERE id=? AND sid=? AND status='queued'",params![sid,q,sid])?
         }
         "remove" => tx.execute(
-            "DELETE FROM queue WHERE id=? AND sid=? AND status!='running'",
+            "DELETE FROM queue WHERE id=? AND sid=? AND status='queued'",
             params![q, sid],
         )?,
         _ => bail!("未知队列操作"),
     };
     ensure!(changed == 1, "消息已发送或状态已变化");
-    if p["op"] == "remove" {
+    if p["op"] == "remove" || p["op"] == "side" {
         tx.execute("UPDATE sessions SET paused=0 WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM queue WHERE sid=?1 AND status!='running')",[sid])?;
     }
     tx.commit()?;

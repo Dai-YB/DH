@@ -50,6 +50,7 @@ export function sections(text: string) {
 
 export function MessageParts(p: {
   item: Item;
+  turn?: Item[];
   progress?: boolean;
   atTail?: boolean;
   pin?: () => void;
@@ -186,7 +187,7 @@ export function MessageParts(p: {
               section.raw ? (
                 <div class="plain">{text()}</div>
               ) : (
-                <Markdown text={text()} clipped={false} />
+                <Markdown text={text()} clipped={false} turn={p.turn} />
               )
             }
           </Show>

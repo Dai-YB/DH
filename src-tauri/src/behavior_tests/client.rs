@@ -371,3 +371,20 @@ async fn partial_file_arguments_are_progress_only_until_a_valid_completion() {
     assert!(!t.root.path().join("draft.html").exists());
     assert!(!t.items().to_string().contains("sensitive-draft"));
 }
+
+#[tokio::test]
+async fn swarm_usage_question_goes_to_one_tool_free_main_request() {
+    let t = Fixture::new().await;
+    let mut p = t.item("command-question");
+    p["permission"] = json!("full");
+    p["body"] = json!("/swarm 你是干啥的？");
+    t.core.submit(&p).unwrap();
+    let (socket, body) = t.next().await;
+    assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(body.to_string().contains("你是干啥的"));
+    answer(socket, "我可以协助分配任务。").await;
+    t.finish().await;
+    let items = t.items();
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[1]["body"], "我可以协助分配任务。");
+}

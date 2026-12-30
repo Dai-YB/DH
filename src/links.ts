@@ -1,5 +1,13 @@
 import { address, hasBrowser, openBrowser } from "./browserState";
-import { attempt, project, showWrittenFile, type Project } from "./state";
+import {
+  attempt,
+  sid,
+  project,
+  showWrittenFile,
+  type Item,
+  type Project,
+} from "./state";
+import { artifact, openPreview, previewable } from "./artifacts";
 import "./links.css";
 
 // Only the current project's file pane may consume local links. All IO still
@@ -78,7 +86,9 @@ function resolveFile(owner: Project, source: string, written: boolean) {
               ? "css"
               : /\.html?$/i.test(name)
                 ? "html"
-                : "file",
+                : /\.svg$/i.test(name)
+                  ? "svg"
+                  : "file",
     target: {
       path: reveal ? parts.slice(0, -1).join("/") : relative,
       directory: directory || reveal,
@@ -160,7 +170,15 @@ function bindLocal(
   el.classList.add("project-source");
   el.dataset.path = file.relative;
   el.dataset.icon = file.icon;
-  activate(el, file.full, () => showWrittenFile(id, file.target));
+  activate(el, file.full, () => {
+    if (
+      previewable(file.relative) &&
+      !file.target.line &&
+      !file.target.directory
+    )
+      attempt(openPreview(file.relative, id));
+    else showWrittenFile(id, file.target);
+  });
 }
 
 export function bindWrittenFile(button: HTMLButtonElement, path: string) {
@@ -169,27 +187,192 @@ export function bindWrittenFile(button: HTMLButtonElement, path: string) {
   if (!button.dataset.path) button.disabled = true;
 }
 
-export function prepareLinks(root: DocumentFragment) {
+export function bindArtifact(el: HTMLElement, item: Item) {
+  const a = artifact(item);
+  if (!a) return;
+  const path = a.path!,
+    owner = sid(),
+    id = item.id;
+  el.classList.add("artifact-source-link");
+  el.dataset.icon = /\.svg$/i.test(path)
+    ? "svg"
+    : /\.html?$/i.test(path)
+      ? "html"
+      : "file";
+  el.dataset.message = String(id);
+  activate(el, path, () => {
+    if (sid() === owner && artifact(item)) attempt(openPreview(path, "", id));
+  });
+}
+
+function bindWeb(el: HTMLElement, source: string) {
+  try {
+    const url = address(source);
+    if (!hasBrowser) {
+      if (el.textContent !== source) el.append(" (" + source + ")");
+      return;
+    }
+    el.classList.add("web-source");
+    el.dataset.web = url;
+    if (/^(www\.)?github\.com$/i.test(new URL(url).hostname))
+      el.dataset.icon = "github";
+    activate(el, url, () => attempt(openBrowser(url, true)));
+  } catch {
+    // Invalid or privileged URLs stay as inert labels.
+  }
+}
+
+// Treat command output as plain text. Never parse terminal output as HTML or
+// Markdown. Keep the displayed bytes intact, including surrounding quotes.
+function* outputTargets(text: string) {
+  const token =
+    /"([^"\r\n]{1,4096})"|'([^'\r\n]{1,4096})'|(?:^|[\s(=【<：])(https?:\/\/[^\s<>"'，。；）】]+|[^\s"'<>|【】，。：=]+)/gi;
+  let remaining = 64;
+  for (const match of text.slice(0, 65536).matchAll(token)) {
+    const value = match[1] ?? match[2] ?? match[3];
+    const source = value.replace(/[.,;:!?\])]+$/, "");
+    const web = /^https?:\/\//i.test(source);
+    if (
+      source.length > 4096 ||
+      (web && /\s/.test(source)) ||
+      (!web &&
+        !/\.(?:html?|svg|md|txt|log|csv|json|ya?ml|zip|7z|gz|exe|msi|pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif|mp4|[jt]sx?|css|py|rs)$/i.test(
+          source,
+        ))
+    )
+      continue;
+    yield { source, web, index: match.index! + match[0].indexOf(value) };
+    if (!--remaining) break;
+  }
+}
+
+export function commandOutput(text: string, projectId?: string) {
   const owner = project();
+  const nodes: (string | HTMLElement)[] = [];
+  let offset = 0;
+  for (const { source, web, index } of outputTargets(text)) {
+    const el = document.createElement("span");
+    el.textContent = source;
+    if (web) bindWeb(el, source);
+    else if (owner && owner.id === projectId)
+      bindLocal(el, owner, source, true);
+    if (!el.classList.contains("dh-link")) continue;
+    nodes.push(text.slice(offset, index), el);
+    offset = index + source.length;
+  }
+  nodes.push(text.slice(offset));
+  return nodes;
+}
+
+// Only link names produced by a successful tool in this turn. Never search
+// the filesystem or resolve a model-supplied filename into a private path.
+function linkNames(
+  root: DocumentFragment,
+  files: Map<string, Item>,
+  owner?: Project,
+) {
+  if (!files.size) return;
+  const names = [...files.keys()]
+    .slice(-24)
+    .sort((a, b) => b.length - a.length);
+  const match = new RegExp(
+    "(?<![a-zA-Z0-9_./\\\\-])(" +
+      names
+        .map((name) => name.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"))
+        .join("|") +
+      ")(?![a-zA-Z0-9_/-]|\\.[a-zA-Z])",
+    "g",
+  );
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (!node.parentElement?.closest("pre,math,.dh-link,[data-source]"))
+      nodes.push(node);
+  }
+  let count = 0;
+  for (const node of nodes) {
+    const text = node.data;
+    let offset = 0;
+    for (const hit of text.matchAll(match)) {
+      const item = files.get(hit[0])!;
+      const span = document.createElement("span");
+      span.textContent = hit[0];
+      if (owner) bindLocal(span, owner, item.activity!.path!, true);
+      else bindArtifact(span, item);
+      node.before(text.slice(offset, hit.index), span);
+      offset = hit.index! + hit[0].length;
+      if (++count >= 96) break;
+    }
+    if (offset) node.data = text.slice(offset);
+    if (count >= 96) return;
+  }
+}
+
+export function prepareLinks(root: DocumentFragment, turn?: Item[]) {
+  const owner = project();
+  const files = new Map<string, Item>();
+  const aliases = new Map<string, Item | null>();
+  for (const item of turn ?? []) {
+    const a = item.activity;
+    if (
+      owner &&
+      a?.ok &&
+      a.project === owner.id &&
+      (a.name === "shell" || a.name === "git")
+    ) {
+      for (const { source, web } of outputTargets(item.body)) {
+        if (!web && resolveFile(owner, source, true))
+          files.set(source, { ...item, activity: { ...a, path: source } });
+      }
+    }
+    if (!a?.path || !a.ok) continue;
+    if (artifact(item)) files.set(a.path, item);
+    else if (
+      owner &&
+      (a.name === "write_file" || a.name === "edit_file") &&
+      a.project === owner.id
+    ) {
+      const path = a.path.replaceAll("\\", "/");
+      files.set(path, item);
+      const name = path.split("/").pop();
+      if (name && name !== path) {
+        const previous = aliases.get(name);
+        aliases.set(
+          name,
+          previous === undefined || previous?.activity?.path === a.path
+            ? item
+            : null,
+        );
+      }
+    }
+  }
+  for (const [name, item] of aliases)
+    if (item && !files.has(name)) files.set(name, item);
+  for (const code of root.querySelectorAll("code")) {
+    if (code.closest("pre,[data-source]")) continue;
+    const raw = code.textContent || "";
+    if (/^https?:\/\/\S+$/i.test(raw) && raw.length <= 4096) {
+      const span = document.createElement("span");
+      span.textContent = raw;
+      bindWeb(span, raw);
+      if (span.dataset.web) code.replaceWith(span);
+    }
+  }
+  linkNames(root, files, owner);
   for (const el of root.querySelectorAll<HTMLElement>("span[data-source]")) {
     const source = el.dataset.source!;
     delete el.dataset.source;
     if (!source || el.closest("pre, .dh-link")) continue;
-    if (/^https?:\/\//i.test(source)) {
+    if (/^https?:\/\//i.test(source)) bindWeb(el, source);
+    else if (owner) bindLocal(el, owner, source);
+    else if (files.size) {
       try {
-        const url = address(source);
-        if (!hasBrowser) {
-          if (el.textContent !== source) el.append(" (" + source + ")");
-          continue;
-        }
-        el.classList.add("web-source");
-        el.dataset.web = url;
-        if (/^(www\.)?github\.com$/i.test(new URL(url).hostname))
-          el.dataset.icon = "github";
-        activate(el, url, () => attempt(openBrowser(url, true)));
+        const item = files.get(decodeURIComponent(source).replace(/^\.\//, ""));
+        if (item) bindArtifact(el, item);
       } catch {
-        // Invalid or privileged URLs stay as inert labels.
+        /* malformed escapes are not a file reference */
       }
-    } else if (owner) bindLocal(el, owner, source);
+    }
   }
 }

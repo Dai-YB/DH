@@ -136,6 +136,7 @@ export interface Session {
   pending: number;
   paused: boolean;
   archived: boolean;
+  updated?: number;
   cutoff: number;
   pinned: boolean;
   unread: boolean;
@@ -169,13 +170,16 @@ export interface Item {
     name?: string;
     more?: boolean;
     path?: string;
+    artifact?: string;
+    owner?: string;
+    bytes?: number;
     project?: string;
     ok?: boolean;
     added?: number;
     removed?: number;
   } | null;
 }
-interface QueueItem {
+export interface QueueItem {
   id: string;
   body: string;
   role: string;
@@ -216,6 +220,7 @@ interface Page {
 }
 type PageRefresh = Page | (Pick<Page, "queue" | "todos"> & { unchanged: true });
 interface Live {
+  file?: { path: string; excerpt: string; bytes: number; edit: boolean } | null;
   appendStart?: number;
   startedAt?: number;
   command?: string | null;
@@ -620,6 +625,7 @@ async function reload() {
       state.phase &&
       live.revision === state.revision &&
       (offset > bytes ||
+        (live.file?.bytes ?? 0) > (state.file?.bytes ?? 0) ||
         (live.summary?.length ?? 0) > (state.summary?.length ?? 0));
     if (ahead)
       setLive({
@@ -662,6 +668,7 @@ async function pull() {
         part: string;
         phase: string;
         summary?: string;
+        file?: Live["file"];
         elapsed?: number;
         running?: string | null;
       } | null>("delta", { sid: id, offset, revision: live.revision || 0 });
@@ -679,6 +686,7 @@ async function pull() {
           phase: delta.phase,
           ...turnTime(delta),
           summary: latestSummary(delta),
+          file: delta.file ?? null,
           text: (delta.from ? live.text || "" : "") + delta.part,
           revision: delta.revision,
         });
@@ -796,6 +804,7 @@ export async function init() {
     part?: string;
     phase: string;
     summary?: string;
+    file?: Live["file"];
     elapsed?: number;
     running?: string | null;
   }>("delta", ({ payload: d }) => {
@@ -811,6 +820,10 @@ export async function init() {
         phase: d.phase,
         ...turnTime(d),
         summary: latestSummary(d),
+        file:
+          d.file === undefined && d.revision === live.revision
+            ? live.file
+            : (d.file ?? null),
         revision: d.revision,
         text: (d.from ? live.text || "" : "") + d.part,
       });
@@ -934,6 +947,7 @@ function openChat(session?: Session, projectId = "", panel = "") {
       startedAt: undefined,
       elapsed: null,
       summary: null,
+      file: null,
       text: null,
       phase: null,
       revision: 0,
@@ -945,30 +959,48 @@ function openChat(session?: Session, projectId = "", panel = "") {
     attempt(markUnread(session.id, false));
   if (native) attempt(reload());
 }
+export const [queuePending, setQueuePending] = createSignal(false);
 export async function queue(op: string, id = "", extra: object = {}) {
   const source = sid();
-  const value = await api<string>("queue", {
-    op,
-    id,
-    sid: source,
-    running: live.running,
-    ...extra,
-  });
-  if (op === "hold") {
-    if (source !== sid() || edit()) {
-      await api("queue", { sid: source, id, op: "release" });
-      return;
+  if (
+    queuePending() ||
+    (edit() && !["save", "release", "pause", "resume"].includes(op))
+  )
+    throw Error("请先完成队列编辑");
+  if (op === "hold" && sending()) return;
+  setQueuePending(true);
+  try {
+    const value = await api<string>("queue", {
+      op,
+      id,
+      sid: source,
+      running: live.running,
+      ...extra,
+    });
+    if (op === "hold") {
+      if (source !== sid() || edit() || !persist()) {
+        await api("queue", { sid: source, id, op: "release" });
+        return;
+      }
+      editBackup = draft();
+      batch(() => {
+        setEdit(id);
+        setDraft(value);
+      });
+      document
+        .querySelector<HTMLTextAreaElement>("#prompt")
+        ?.focus({ preventScroll: true });
+    } else if ((op === "release" || op === "save") && edit() === id) {
+      batch(() => {
+        setEdit("");
+        setDraft(editBackup);
+      });
+      editBackup = "";
     }
-    persist();
-    editBackup = draft();
-    setEdit(id);
-    setDraft(value);
-    document.querySelector<HTMLTextAreaElement>("#prompt")?.focus();
-  } else if ((op === "release" || op === "save") && edit() === id) {
-    setEdit("");
-    setDraft(editBackup);
+    if (source === sid()) await reload();
+  } finally {
+    setQueuePending(false);
   }
-  if (source === sid()) await reload();
 }
 export const [sending, setSending] = createSignal(false);
 export async function setDispatch(auto: boolean) {
@@ -997,7 +1029,7 @@ export async function compactSession(id: string) {
   return true;
 }
 export async function send(reverse = false, workflow?: string) {
-  if (sending() || (!workflow && !draft().trim())) return;
+  if (sending() || queuePending() || (!workflow && !draft().trim())) return;
   if (workflow && edit()) throw Error("请先完成队列编辑");
   const body = workflow ?? draft(),
     gen = generation,
@@ -1067,6 +1099,33 @@ export async function send(reverse = false, workflow?: string) {
     setSending(false);
   }
 }
+export async function deleteArchived(
+  rows: Session[],
+  project: string | null,
+  label: string,
+) {
+  const ids = rows.map((s) => s.id);
+  if (!ids.length || rows.some((s) => !s.archived)) return;
+  if (
+    !(await ask(
+      "删除归档聊天？",
+      `将永久删除${label}的聊天记录、草稿和专属生成文件。保留项目文件、另存副本和其他聊天引用的文件。`,
+      "永久删除",
+      true,
+    ))
+  )
+    return;
+  await api("delete_archived", { ids, project });
+  for (const id of ids) {
+    forgetReply(id);
+    window.dispatchEvent(new CustomEvent("dh-close-session", { detail: id }));
+    localStorage.removeItem(`dh.draft.${id}`);
+  }
+  if (ids.includes(localStorage.getItem("dh.lastChat") || ""))
+    localStorage.removeItem("dh.lastChat");
+  await refresh();
+  notify(`已删除 ${ids.length} 个归档聊天`);
+}
 export async function sessionAction(
   s: Session,
   op: string,
@@ -1079,7 +1138,7 @@ export async function sessionAction(
     op === "delete" &&
     !(await ask(
       "删除聊天？",
-      `「${s.title}」的全部历史消息和草稿将被永久删除，无法恢复。项目文件不受影响。`,
+      `「${s.title}」的消息、草稿和专属生成文件将被永久删除。保留项目文件、另存副本和其他聊天引用的文件。`,
       "永久删除",
       true,
     ))

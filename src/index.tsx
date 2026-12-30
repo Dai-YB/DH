@@ -1067,7 +1067,7 @@ function Modal() {
         <Show when={popup() === "about"}>
           <img class="about" src="/dh.svg" alt="DH" />
           <h2>DH</h2>
-          <p>桌面编程助手</p>
+          <p>桌面编程智能体</p>
           <Updates />
           <details>
             <summary>开源声明</summary>
@@ -1241,7 +1241,7 @@ function App() {
               </Show>
               <Chat />
             </div>
-            <Show keyed when={drawer() && (pid() || drawer() === "browser")}>
+            <Show keyed when={drawer() && (pid() || drawer() === "browser" || drawer() === "artifact")}>
               {(_project) => <Workspace />}
             </Show>
           </main>

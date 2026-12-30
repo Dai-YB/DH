@@ -499,3 +499,34 @@ async fn approved_window_actions_are_scoped_to_one_fixture() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn queue_edit_holds_position_and_side_chat_moves_the_original_once() {
+    let mut c = db(Path::new(":memory:"));
+    for id in ["a", "b", "c"] {
+        store::enqueue(&mut c, &item(id)).unwrap();
+    }
+    let edit = |db: &mut rusqlite::Connection, id: &str, op: &str| {
+        store::edit_queue(db, &json!({"sid":"s","id":id,"op":op,"body":"updated"}))
+    };
+    assert!(edit(&mut c, "b", "side").is_err());
+    assert_eq!(edit(&mut c, "b", "hold").unwrap(), "b");
+    assert!(edit(&mut c, "b", "hold").is_err());
+    assert!(edit(&mut c, "b", "remove").is_err());
+    let first = store::claim(&mut c, "s").unwrap().unwrap();
+    assert_eq!(first.id, "a");
+    store::finish(&mut c, &first, "assistant", "a", "ok", None).unwrap();
+    assert!(store::claim(&mut c, "s").unwrap().is_none());
+    edit(&mut c, "b", "save").unwrap();
+    let next = store::claim(&mut c, "s").unwrap().unwrap();
+    assert_eq!((next.id.as_str(), next.body.as_str()), ("b", "updated"));
+    edit(&mut c, "c", "hold").unwrap();
+    let target = edit(&mut c, "c", "side").unwrap();
+    assert!(edit(&mut c, "c", "side").is_err());
+    let side = store::claim(&mut c, target.as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!((side.id.as_str(), side.permission.as_str()), ("c", "ask"));
+    assert_ne!(side.sid, next.sid);
+    assert_eq!(store::page(&c, "s", i64::MAX).unwrap()["queue"], json!([]));
+}

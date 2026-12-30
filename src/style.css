@@ -1025,6 +1025,14 @@ pre {
   overflow-wrap: anywhere;
   font-size: 0.93rem;
 }
+.update-links button {
+  color: light-dark(#006cd8, #73b7ff);
+  font-weight: 500;
+  padding: 4px 6px;
+}
+.update-links button:hover {
+  text-decoration: underline;
+}
 .update-panel progress {
   width: 100%;
   accent-color: var(--accent);

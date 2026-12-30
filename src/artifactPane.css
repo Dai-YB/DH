@@ -1,0 +1,42 @@
+.artifact-preview,
+.artifact-source {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border-radius: 12px;
+  margin: 0;
+  border: 1px solid var(--line);
+}
+.artifact-preview {
+  background: white;
+}
+.artifact-source {
+  background: var(--soft);
+  overflow: auto;
+  padding: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.artifact-tab {
+  padding: 6px 9px;
+  background: var(--active);
+  border-radius: 8px;
+  font-weight: 500;
+}
+.artifact-bar {
+  gap: 4px;
+  min-width: 0;
+}
+.artifact-bar button {
+  flex: none;
+}
+
+@media (min-width: 1051px) {
+  .work:has(.artifact-tab) {
+    width: 46%;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+}

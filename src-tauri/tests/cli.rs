@@ -114,7 +114,8 @@ async fn console_shares_memory_and_saves_exactly_one_streamed_answer() {
             if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
                 if let Ok(body) = serde_json::from_slice::<Value>(&bytes[pos + 4..]) {
                     assert_eq!(body["messages"][1]["content"], "hello-cli");
-                    assert_eq!(body["reasoning_effort"], "high");
+                    // /effort max uses the highest supported Chat Completions level.
+                    assert_eq!(body["reasoning_effort"], "xhigh");
                     assert!(!body["tools"].to_string().contains("\"delegate\""));
                     assert!(body["messages"][0]["content"]
                         .as_str()
