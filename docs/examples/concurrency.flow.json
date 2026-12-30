@@ -1,0 +1,29 @@
+{
+  "name": "DH · Concurrent edit review",
+  "steps": [
+    {
+      "role": "explore",
+      "after": [],
+      "prompt": "Read src-tauri/src/crew.rs and src-tauri/src/flows.rs. Compare how team planning and explicit workflows handle overlapping write scopes. Identify which path adds an ordering dependency and which leaves it to the author. Cite the relevant functions. Read only."
+    },
+    {
+      "role": "explore",
+      "after": [],
+      "prompt": "Trace a stale write through src-tauri/src/tasks.rs and src-tauri/src/workspace.rs. Explain what happens when two agents read the same revision and the second writes after the first. Distinguish built-in writes from external commands. Cite the checks you find. Read only."
+    },
+    {
+      "role": "explore",
+      "after": [],
+      "prompt": "Inspect native_workflow_rejects_stale_sibling_write_and_returns_failure_to_parent in src-tauri/src/behavior_tests/scheduler.rs. Report the asserted final file contents, step states and parent notification. Distinguish source assertions from test execution. Read only."
+    },
+    {
+      "role": "reviewer",
+      "after": [
+        0,
+        1,
+        2
+      ],
+      "prompt": "Review all three reports against the source. State which write survives and why, what happens to the dependent step and what the test does not establish. Cite file paths and function names. Flag conflicting evidence or missing checks. Do not claim the tests ran. Answer in the configured reply language. Read only."
+    }
+  ]
+}

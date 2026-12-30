@@ -10,11 +10,11 @@
 
 <p align="center"><strong>简体中文</strong> &nbsp;·&nbsp; <a href="README.en.md">English</a></p>
 
-<h2 align="center">多智能体编程工作台</h2>
+<h2 align="center">让多个智能体在同一个仓库里协作</h2>
 
 <p align="center">
-  接入自己的模型，让智能体改代码、跑测试。<br>
-  在同一窗口跟进任务、审查改动、预览结果。
+  DH 是一个由 Rust 驱动的多智能体编程工作台。<br>
+  按依赖调度任务，在独立的 Git 工作树中并行开发，再由只读审查者核对改动。
 </p>
 
 <p align="center">
@@ -23,80 +23,120 @@
   <a href="CHANGELOG.md">更新记录</a>
 </p>
 
-<a href="docs/images/home.png"><img src="docs/images/home.png" alt="DH 深色首页，左侧管理项目与会话，中间选择项目、模型和工具权限" width="100%"></a>
+## 一个任务，两种实现，一次独立复核
 
-## 从一个问题开始
+用户输入「北京」后又输入「北京南站」，先发出的请求却最后返回，把页面刷回了「北京」。哪种修法更可靠？
 
-> 翻到第二页时，列表里又出现了第一页的记录。请分别检查前端状态和后端查询，找到原因后补一个能复现问题的测试，再修复它。
+| 角色 | 工作范围 | 要回答的问题 |
+| --- | --- | --- |
+| 实现 A | 独立分支 A，取消旧请求 | 取消失败时，旧响应还能覆盖页面吗？ |
+| 实现 B | 独立分支 B，按序号过滤响应 | 清空搜索框后，最后一次请求还会生效吗？ |
+| 只读审查者 | 读取两个工作树的代码与测试结果 | 哪些边界条件已有测试覆盖，哪些还需要验证？ |
+
+开启**独立工作树**后，两个编程智能体可以从同一提交出发，并行修改同名文件。审查者等两边完成后直接读代码，改动保留在各自的工作树里，由你决定合并哪一版。[查看隔离测试 →](src-tauri/src/behavior_tests/scheduler.rs#L528-L624)
+
+## 智能体如何协作
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-### 只读规划
+### 按任务决定分工
 
-用 <code>/plan</code> 让 DH 只读检查项目。想先把复现条件问清楚，可以从 <code>/grill-me</code> 开始。
+开启自动组队后，改一处文案由主智能体处理，前后端只读排查可以并行。遇到权限校验改动，先检查影响范围，再交给实现者，最后独立复核。[调度规则 →](src-tauri/src/crew/dispatch.rs)
 
 </td>
 <td width="50%" valign="top">
 
-### 并行排查
+### 按依赖交接结果
 
-开启自动组队后，前端和后端可以同时排查。需要先改接口再改页面时，直接说明顺序即可。[查看调度规则 →](docs/guide.md#按会话调度与协作)
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### 执行记录
-
-展开执行记录，查看读过的文件、运行的命令和测试输出。任务还在跑时，可以把下一条要求放入队列，随时编辑或调整顺序。
-
-</td>
-<td valign="top">
-
-### 独立工作树
-
-用 <code>/worktree</code> 打开 Git 面板，从当前提交创建独立的分支和工作目录。让两个会话分别尝试不同修法，再到 Git 面板查看差异。
+用 <code>after</code> 指定每一步需要的上游结果。前置任务成功后，下游就可以开始，无需等其他分支全部结束。[执行引擎 →](src-tauri/src/runtime.rs#L1100-L1200)
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-### 侧栏预览
+### 限定每个角色的权限
 
-点击生成的 HTML、SVG 或图片，在右侧查看效果。文件已保存在电脑上，右键即可复制路径或打开所在文件夹。[文件与预览 →](docs/guide.md#让智能体交付文件)
+给实现者和审查者分配不同模型。用 <code>coder[src]</code> 限定写入目录，保留跨模块读取能力。审查者只读，主模型提出的分工也要经过本机权限检查。[角色与写入范围 →](src-tauri/src/crew.rs#L446-L475)
 
 </td>
 <td valign="top">
 
-### 复用工作流
+### 从失败的步骤恢复
 
-将复现、修复和回归测试存成工作流。用 <code>/check</code> 预览步骤和依赖，确认后用 <code>/run</code> 执行。[工作流示例 →](docs/guide.md#按会话调度与协作)
+即使模型回复“完成”，被拒绝的写入仍会记为失败。重启后可以单独恢复失败的子任务，沿用已完成步骤的结果。[恢复与失败判定 →](src-tauri/src/behavior_tests/scheduler.rs#L782-L927)
 
 </td>
 </tr>
 </table>
 
-## 快速开始
+## 让 DH 审查自己的调度器
 
-**OpenAI Responses**　·　**Chat Completions**　·　**Anthropic Messages**　·　**Gemini**
+**如果两个智能体共享目录，又同时修改同一个文件，会发生什么？** 这份[只读工作流](docs/examples/concurrency.flow.json)让三个智能体分别查调度规则、写入保护和回归测试。第四个智能体等三份结果都到齐，再对照源码复核。
 
-1. **安装 DH**　下载并运行 [Windows x64 安装程序](https://github.com/Dai-YB/DH/releases/latest)（`setup.exe`）。
-2. **接入模型**　在「设置 → 模型设置」中填写服务地址和 API Key。选择支持工具调用的模型，测试连接后保存。[模型配置指南 →](docs/guide.md#模型与会话)
-3. **打开项目**　选择本地目录或已配置的 SSH 工作区。第一次可以先问「这个项目怎么启动？测试入口在哪里？」
+```mermaid
+flowchart LR
+    Q("并发写入审查") --> A["任务调度 · crew.rs"]
+    Q --> B["版本校验 · tasks.rs"]
+    Q --> C["回归测试 · scheduler.rs"]
+    A --> R("独立复核")
+    B --> R
+    C --> R
+    R --> D["结论、代码位置与未验证项"]
+```
 
-<a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="DH 浅色常规设置，可调整消息队列、提醒和本地存储位置" width="100%"></a>
+在 DH 中打开本仓库，配置支持工具调用的模型并启用子智能体。先预览分工和依赖。
 
-从 **v0.1.2 及更早版本** 升级时，请先从系统托盘退出 DH，手动安装一次新版。后续可在「帮助 → 检查更新」中升级。
+```text
+/check docs/examples/concurrency.flow.json
+```
 
-## 数据与访问权限
+确认后启动审查。此步骤会消耗模型额度。
 
-- **本机执行**　会话和设置保存在本机。模型请求会把相关上下文发送到你配置的服务。可在「工具权限」中调整操作范围。[数据与权限](docs/guide.md#数据与权限)
-- **分享对话**　可将完整对话保存为本地 Markdown。创建只读链接时，DH 在本机加密快照并上传至 PrivateBin.net，持有链接的人可在 24 小时内查看。
-- **手机控制（实验性）**　通过 Agents Anywhere 官方云连接，授权范围包括本机所有未归档会话。当前云连接不支持端到端加密，请勿用于敏感项目。[连接与撤销授权](docs/guide.md#手机连接)
+```text
+/run docs/examples/concurrency.flow.json
+```
+
+<details>
+<summary><strong>直接运行调度器回归测试</strong> · 无需调用外部模型</summary>
+
+在[并发写入测试](src-tauri/src/behavior_tests/scheduler.rs#L343-L390)中，两个智能体读到同一版 `shared.txt`。第一次写入成功后，内置写入工具拒绝了第二次基于旧内容的修改。文件保留第一次修改，主智能体收到冲突信息，依赖两次写入成功的步骤被跳过。
+
+在 [Windows 开发环境](docs/guide.md#windows-开发与验证)中，从仓库根目录执行以下命令。测试用本机模拟服务驱动工具调用，检查最终文件内容、任务状态和交接结果。
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib behavior_tests::scheduler::
+```
+
+</details>
+
+## 桌面工作台
+
+**Windows x64**　·　OpenAI Responses　·　Chat Completions　·　Anthropic Messages　·　Gemini
+
+<a href="docs/images/home.png"><img src="docs/images/home.png" alt="DH 深色工作台，左侧是项目和会话，中间是任务输入区" width="100%"></a>
+
+[安装与模型接入](docs/guide.md#使用) · [工作流与角色配置](docs/guide.md#按会话调度与协作) · [执行轨迹与缓存](docs/guide.md#轨迹与缓存)
+
+<details>
+<summary>查看常规设置与旧版升级说明</summary>
+
+从 v0.1.2 及更早版本升级时，请先从系统托盘退出 DH，手动运行一次[新版安装程序](https://github.com/Dai-YB/DH/releases/latest)。后续可在「帮助 → 检查更新」中升级。
+
+![DH 浅色常规设置](docs/images/settings.png)
+
+</details>
+
+<details>
+<summary>数据、会话分享与手机控制</summary>
+
+- 会话和设置保存在本机。模型请求会把相关上下文发送到你配置的服务。[数据与权限](docs/guide.md#数据与权限)
+- 完整对话可保存为本地 Markdown。创建只读链接时，DH 会在本机加密快照并上传至 PrivateBin.net，持有链接的人可在 24 小时内查看。
+- [手机控制](docs/guide.md#手机连接)处于实验阶段。通过 Agents Anywhere 官方云授权后，范围包括本机所有未归档会话。当前云连接不支持端到端加密，请勿用于敏感项目。
+
+</details>
 
 ## 开发与反馈
 

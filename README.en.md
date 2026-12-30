@@ -10,11 +10,11 @@
 
 <p align="center"><a href="README.md">简体中文</a> &nbsp;·&nbsp; <strong>English</strong></p>
 
-<h2 align="center">Run coding agents side by side on Windows</h2>
+<h2 align="center">Multiple coding agents, one repository</h2>
 
 <p align="center">
-  Connect your own model and let agents read code, edit files and run tests in your project.<br>
-  Follow each task, review changes and preview the result in one window.
+  DH is a multi-agent coding workbench powered by Rust.<br>
+  Run independent tasks in parallel, pass results to dependent agents and review competing implementations in separate Git worktrees.
 </p>
 
 <p align="center">
@@ -23,80 +23,120 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<a href="docs/images/home.png"><img src="docs/images/home.png" alt="DH home in dark mode with the project sidebar, model selector and permission controls" width="100%"></a>
+## One task, two implementations, one independent review
 
-## Start with a bug
+A user searches for “New York” and then “New York Penn Station.” The first request finishes last and replaces the station results with city results. Which fix holds up?
 
-> Page two repeats rows from page one. Check the UI state and the backend query separately. Once you find the cause, write a failing test and fix the bug.
+| Role | Scope | Question |
+| --- | --- | --- |
+| Coder A | Cancel earlier requests on branch A | Can a stale response still win if cancellation fails? |
+| Coder B | Filter by sequence number on branch B | Can the last request repopulate a cleared search box? |
+| Read-only reviewer | Inspect both worktrees and test results | Which edge cases do the tests cover, and which remain unverified? |
+
+With **independent worktrees** enabled, both coding agents can edit the same file in parallel from the same commit. The reviewer waits for both results and inspects the code directly. Changes stay in separate worktrees until you decide what to merge. [See the isolation test →](src-tauri/src/behavior_tests/scheduler.rs#L528-L624)
+
+## How agents coordinate
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-### Plan first
+### Route work by task
 
-Use <code>/plan</code> for a read-only inspection of the project. Start with <code>/grill-me</code> if you want DH to ask about the steps to reproduce the bug first.
+With automatic teams enabled, the main agent handles a copy edit alone. Frontend and backend investigations can run in parallel. A change to authorization checks starts with a read-only assessment, followed by implementation and independent review. [Routing rules →](src-tauri/src/crew/dispatch.rs)
 
 </td>
 <td width="50%" valign="top">
 
-### Split tasks
+### Pass results to dependents
 
-With automatic teams enabled, agents can check the UI and backend in parallel. If the API needs to change first, say so in the prompt. [How scheduling works →](docs/guide.en.md#session-scheduling-and-work-checklist)
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### Follow a run
-
-Expand an activity to inspect file reads, commands and test output. Queue a follow-up while the current task runs, then edit or reorder it before it starts.
-
-</td>
-<td valign="top">
-
-### Worktrees
-
-Open Git with <code>/worktree</code> and create a separate branch and working directory from the current commit. Try a different fix in each conversation and inspect the diffs in the Git panel.
+Each workflow step declares prerequisites with <code>after</code>. When those steps succeed, their results pass to the next agent. A free slot can take the next ready task while unrelated branches are still running. [Runtime →](src-tauri/src/runtime.rs#L1100-L1200)
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-### File previews
+### Scope each role
 
-Click an HTML file, SVG or image to open it next to the chat. Right-click to copy its local path or open the containing folder. [Files and previews →](docs/guide.en.md#creating-files)
+Choose a model per role. Give a coder write access to <code>src/</code> while allowing it to read interfaces elsewhere. Keep reviewers read-only. The local runtime checks permissions even when a model proposes the assignments. [Write scopes →](src-tauri/src/crew.rs#L446-L475)
 
 </td>
 <td valign="top">
 
-### Workflows
+### Resume just one step
 
-Save the reproduction, fix and regression test as a workflow. Inspect steps and dependencies with <code>/check</code>, then execute them with <code>/run</code>. [Workflow examples →](docs/guide.en.md#session-scheduling-and-work-checklist)
+After a restart, resume a failed task with the results of completed steps. Successful tasks stay complete. If a write was denied, DH records the failure even when the model says “done.” [Recovery and failure tests →](src-tauri/src/behavior_tests/scheduler.rs#L782-L927)
 
 </td>
 </tr>
 </table>
 
-## Get started
+## Ask DH to audit its own scheduler
 
-**OpenAI Responses** · **Chat Completions** · **Anthropic Messages** · **Gemini**
+**What happens when two agents edit the same file in a shared directory?** This [read-only workflow](docs/examples/concurrency.flow.json) assigns three agents to inspect scheduling, write protection and regression tests. A fourth waits for all three reports and checks the findings against the source.
 
-1. **Install DH.** Run the Windows x64 installer from [Releases](https://github.com/Dai-YB/DH/releases/latest).
-2. **Connect a model.** Under **Settings → Models**, add your service URL and API key. Choose a model with tool support, test the connection and save. [Model setup guide →](docs/guide.en.md#providers-and-sessions)
-3. **Open a project.** Choose a local folder or a configured SSH workspace. Try asking “How do I start this project and where do the tests live?”
+```mermaid
+flowchart LR
+    Q("Concurrent edits") --> A["Scheduling · crew.rs"]
+    Q --> B["Revision checks · tasks.rs"]
+    Q --> C["Tests · scheduler.rs"]
+    A --> R("Independent review")
+    B --> R
+    C --> R
+    R --> D["Findings, citations and gaps"]
+```
 
-<a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="DH general settings in light mode with queue, notification and storage preferences" width="100%"></a>
+Open this repository in DH, configure a model with tool support and enable subagents. Preview the assignments and dependencies first.
 
-Upgrading from **v0.1.2 or earlier**? Quit DH from the system tray and run the installer once. Future updates are available under **Help → Check for updates**.
+```text
+/check docs/examples/concurrency.flow.json
+```
 
-## Data and access
+Run the audit when ready. This step uses your model quota.
 
-- **Local storage.** Sessions and settings stay on your computer. Model requests send relevant context to your configured provider. Control what agents can do under Tool permissions. [Data and permissions](docs/guide.en.md#data-and-permissions)
-- **Conversation sharing.** Save the full conversation locally as Markdown. Creating a read-only link encrypts the snapshot locally and uploads it to PrivateBin.net. Anyone with the link can read it for 24 hours.
-- **Mobile control (experimental).** Agents Anywhere cloud access covers all unarchived conversations on this computer. The connection lacks end-to-end encryption. Keep sensitive projects off it. [Connect or revoke access](docs/guide.en.md#mobile-access-on-windows)
+```text
+/run docs/examples/concurrency.flow.json
+```
+
+<details>
+<summary><strong>Run the scheduler tests</strong> · No external model required</summary>
+
+In the [concurrent edit test](src-tauri/src/behavior_tests/scheduler.rs#L343-L390), two agents read the same revision of `shared.txt`. The built-in write tool accepts the first edit and rejects the stale second write. The parent receives the conflict, and the step that depends on both writes is skipped.
+
+From the repository root in a [Windows development environment](docs/guide.en.md#windows-development-and-verification), run the following tests. They use a local mock provider to exercise tool calls and check file contents, task states and handoffs.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib behavior_tests::scheduler::
+```
+
+</details>
+
+## Desktop workbench
+
+**Windows x64** · OpenAI Responses · Chat Completions · Anthropic Messages · Gemini
+
+<a href="docs/images/home.png"><img src="docs/images/home.png" alt="DH dark workbench with projects, conversations and the task composer" width="100%"></a>
+
+[Setup and providers](docs/guide.en.md#getting-started) · [Workflows and roles](docs/guide.en.md#session-scheduling-and-work-checklist) · [Traces and cache](docs/guide.en.md#traces-and-cache)
+
+<details>
+<summary>General settings and upgrading older versions</summary>
+
+Upgrading from v0.1.2 or earlier? Quit DH from the system tray and run the [new installer](https://github.com/Dai-YB/DH/releases/latest) once. Future updates are available under **Help → Check for updates**.
+
+![DH general settings in light mode](docs/images/settings.png)
+
+</details>
+
+<details>
+<summary>Data, sharing and mobile access</summary>
+
+- Sessions and settings stay on your computer. Model requests send relevant context to your configured provider. [Data and permissions](docs/guide.en.md#data-and-permissions)
+- Save full conversations as local Markdown. Creating a read-only link encrypts a snapshot locally and uploads it to PrivateBin.net. Anyone with the link can read it for 24 hours.
+- [Mobile control](docs/guide.en.md#mobile-access-on-windows) is experimental. Agents Anywhere cloud access covers all unarchived conversations on this computer. The connection lacks end-to-end encryption. Keep sensitive projects off it.
+
+</details>
 
 ## Development and feedback
 
