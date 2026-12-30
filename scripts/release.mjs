@@ -10,10 +10,7 @@ import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 
 // Verify the REST representation of the uploaded draft, before making it public.
-export function verifyDraft(
-  draft,
-  { repo, version, notes, setup, portable, publicKey },
-) {
+export function verifyDraft(draft, { repo, version, notes, setup, publicKey }) {
   assert.equal(draft.draft, true);
   assert.equal(draft.prerelease, false);
   assert.equal(draft.tag_name, `v${version}`);
@@ -44,47 +41,30 @@ export function verifyDraft(
   const signed = JSON.parse(payload.toString("utf8"));
   assert.equal(signed.repo, repo);
   assert.equal(signed.version, version);
-  assert.equal(draft.assets.length, 2, "Expected both Windows packages only");
-  assert.notEqual(draft.assets[0].id, draft.assets[1].id);
-  for (const [suffix, file, expected] of [
-    ["setup.exe", setup, signed.setup],
-    ["portable.zip", portable, signed.portable],
-  ]) {
-    const name = `DH-${version}-windows-x64-${suffix}`;
-    const item = draft.assets.find((a) => a.name === name);
-    assert(
-      item && Number.isSafeInteger(item.id) && item.id > 0,
-      `Missing ${name}`,
-    );
-    assert.equal(item.state, "uploaded");
-    assert.equal(item.size, file.length);
-    const digest = createHash("sha256").update(file).digest();
-    assert.equal(
-      digest.toString("base64"),
-      expected,
-      `Signed digest mismatch for ${name}`,
-    );
-    assert.equal(
-      item.digest,
-      `sha256:${digest.toString("hex")}`,
-      `GitHub digest mismatch for ${name}`,
-    );
-  }
+  assert.equal(draft.assets.length, 1, "Expected only the Windows installer");
+  const [item] = draft.assets;
+  const name = `DH-${version}-windows-x64-setup.exe`;
+  assert.equal(item.name, name);
+  assert(Number.isSafeInteger(item.id) && item.id > 0);
+  assert.equal(item.state, "uploaded");
+  assert.equal(item.size, setup.length);
+  const digest = createHash("sha256").update(setup).digest();
+  assert.equal(
+    digest.toString("base64"),
+    signed.setup,
+    `Signed digest mismatch for ${name}`,
+  );
+  assert.equal(
+    item.digest,
+    `sha256:${digest.toString("hex")}`,
+    `GitHub digest mismatch for ${name}`,
+  );
 }
 
-export function releaseNotes({
-  repo,
-  version,
-  notes,
-  setup,
-  portable,
-  key,
-  publicKey,
-}) {
+export function releaseNotes({ repo, version, notes, setup, key, publicKey }) {
   assert.match(repo, /^[\w.-]+\/[\w.-]+$/);
   assert.match(version, /^\d+\.\d+\.\d+$/);
   assert.match(setup.subarray(0, 2).toString(), /^MZ$/);
-  assert.match(portable.subarray(0, 2).toString(), /^PK$/);
   const hash = (buf) => {
     assert(buf.length > 0 && buf.length <= 128 * 1024 * 1024);
     return createHash("sha256").update(buf).digest("base64");
@@ -95,7 +75,6 @@ export function releaseNotes({
       version,
       notes,
       setup: hash(setup),
-      portable: hash(portable),
     }),
   );
   const priv = createPrivateKey({
@@ -131,7 +110,6 @@ if (
   assert.equal(tag, `v${version}`);
   const base = `DH-Windows/release/DH-${version}-windows-x64`;
   const setup = readFileSync(`${base}-setup.exe`);
-  const portable = readFileSync(`${base}-portable.zip`);
   const file = "DH-Windows/release-notes.md";
   if (process.argv[2] === "--verify-draft") {
     const draft = JSON.parse(readFileSync(0, "utf8"));
@@ -140,20 +118,19 @@ if (
       version,
       notes: readFileSync(file, "utf8"),
       setup,
-      portable,
       publicKey,
     });
     console.log(
-      "Verified GitHub draft, signed notes and both uploaded SHA-256 digests",
+      "Verified GitHub draft, signed notes and installer SHA-256 digest",
     );
   } else {
     const notes = (
       process.env.DH_RELEASE_NOTES ||
-      `DH ${version} · Windows x64\n安装版：setup.exe；便携版：解压 portable.zip 后启动 DH.exe。`
+      `DH ${version} · Windows x64\n请运行 setup.exe 安装 DH。`
     ).slice(0, 6000);
     writeFileSync(
       file,
-      releaseNotes({ repo, version, notes, setup, portable, key, publicKey }),
+      releaseNotes({ repo, version, notes, setup, key, publicKey }),
     );
   }
 }

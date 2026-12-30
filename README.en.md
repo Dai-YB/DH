@@ -2,7 +2,7 @@
 <h1 align="center">DH</h1>
 <p align="center">A desktop coding agent that reads, edits and tests code in your workspace</p>
 <p align="center">
-  <a href="https://github.com/Dai-YB/DH/releases/latest"><strong>Releases · v0.1.2</strong></a> ·
+  <a href="https://github.com/Dai-YB/DH/releases/latest"><strong>Releases · v0.1.3</strong></a> ·
   <a href="docs/guide.en.md">Guide</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="README.md">简体中文</a>
@@ -14,13 +14,13 @@ Connect your own model provider, choose a project and give DH a task. Follow the
 
 ## Get started
 
-1. Get the Windows x64 installer or portable ZIP from [GitHub Releases](https://github.com/Dai-YB/DH/releases/latest). Extract the entire ZIP before running `DH.exe`.
+1. Download the Windows x64 installer (`setup.exe`) from [GitHub Releases](https://github.com/Dai-YB/DH/releases/latest) and follow the setup wizard.
 2. Add a provider under **Settings → Models**, choose a model with tool support and test the connection.
 3. Select a project and grant access to its directory. Try “Find out why the toolbar overlaps in narrow windows, fix it and run the UI tests.”
 
 ![DH general settings](docs/images/settings.png)
 
-*Screenshots use sample data. Upgrade from 0.1.0 manually via Releases once to enable in-app updates.*
+*Screenshots use sample data. For v0.1.2 and earlier, quit DH from the system tray and run the new installer once. Future updates are available under Help → Check for updates.*
 
 ## From task to result
 

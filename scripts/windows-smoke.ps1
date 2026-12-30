@@ -7,7 +7,7 @@ if (Get-Process -Name dh -ErrorAction SilentlyContinue) { throw 'DH already runn
 $v = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
 $base = "DH-Windows/release/DH-$v-windows-x64"
 $setup = (Resolve-Path "$base-setup.exe").Path
-$archive = (Resolve-Path "$base-portable.zip").Path
+if (!$SevenZip) { $SevenZip = (Get-Command '7z.exe' -CommandType Application -ErrorAction Stop).Source }
 if ($PreviousPreview) {
     if (!$Install -or $env:GITHUB_ACTIONS -or $env:DH_UPDATE_REPO -or $v -ne '0.1.0') { throw 'Preview migration is a local-only installation check' }
     $preview = 'DH-0.1.4-windows-x64-setup.exe'
@@ -84,9 +84,8 @@ function Invoke-Control($window, $name) {
     }
     throw "Control is not actionable: $name"
 }
-function Test-DH($exe, $channel, $p = $null, [switch]$ReplacePortable, [switch]$CheckWorkspace, [switch]$Reinstalled) {
-    if (!$p) { $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru }
-    $next = $null
+function Test-DH($exe, $channel, $p = $null, [switch]$CheckWorkspace, [switch]$Reinstalled) {
+    if (!$p) { $p = Start-Process -WindowStyle Hidden -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru }
     try {
         # Get-Process returns a lazy handle for the app launched by NSIS. Keep it open to read ExitCode.
         $null = $p.Handle
@@ -121,7 +120,7 @@ function Test-DH($exe, $channel, $p = $null, [switch]$ReplacePortable, [switch]$
             Invoke-Control $win '工具权限'
             $null = Find-Control $win '新聊天默认权限'
             foreach ($pref in @(
-                @{Name='Windows 系统沙箱'; Default='Off'; Saved='On'},
+                @{Name='Windows 系统沙箱'; Default='Off'; Saved='On'}
             )) {
                 if ($pref.Page) { Invoke-Control $win $pref.Page }
                 $setting = $pref.Name
@@ -239,54 +238,25 @@ function Test-DH($exe, $channel, $p = $null, [switch]$ReplacePortable, [switch]$
             }
             Write-Host 'PASS: installed WebView opens settings, changes theme, and branches at an existing response'
         }
-        if ($ReplacePortable) {
-            # Exercise Windows image locks and single-instance handoff with the real ZIP, offline.
-            $folder = Split-Path $exe
-            $backup = New-Item -ItemType Directory (Join-Path $folder ('.dh-update-' + [guid]::NewGuid().ToString('N')))
-            $sentinel = Join-Path $folder 'keep.txt'
-            Set-Content -LiteralPath $sentinel -Value 'unchanged'
-            Expand-Archive -LiteralPath $archive -DestinationPath $backup.FullName
-            foreach ($entry in @(Get-ChildItem -LiteralPath $backup.FullName -File)) {
-                $targetFile = Join-Path $folder $entry.Name
-                [IO.File]::Move($targetFile, ($entry.FullName + '.old'))
-                [IO.File]::Move($entry.FullName, $targetFile)
-            }
-            $start = [Diagnostics.ProcessStartInfo]::new($exe)
-            $start.UseShellExecute = $false
-            $start.WorkingDirectory = $folder
-            $start.EnvironmentVariables['DH_PREVIOUS_BUILD'] = $backup.Name
-            $next = [Diagnostics.Process]::Start($start)
-            Stop-TestApp $p
-            Test-DH $exe $channel $next
-            if ((Test-Path -LiteralPath $backup.FullName) -or (Get-Content -LiteralPath $sentinel) -ne 'unchanged') { throw 'Portable handoff did not preserve data or clean up backups' }
-            Write-Host 'PASS: portable in-use image replacement and restart'
-        }
     } finally {
         if (!$p.HasExited) { Stop-TestApp $p }
-        if ($next -and !$next.HasExited) { Stop-TestApp $next }
     }
 }
 function Invoke-Installer($file, $arguments) {
-    $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+    $p = Start-Process -WindowStyle Hidden -FilePath $file -ArgumentList $arguments -PassThru
     if (!$p.WaitForExit(120000) -or $p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
 }
 try {
-    $portable = New-Item -ItemType Directory (Join-Path $root 'portable')
-    Expand-Archive -LiteralPath $archive -DestinationPath $portable.FullName
-    $exe = Join-Path $portable.FullName 'DH.exe'
-    foreach ($entry in Get-ChildItem -LiteralPath $portable.FullName -Force) {
-        if ($entry.Name -cnotin @('DH.exe', 'WebView2Loader.dll') -or $entry.PSIsContainer) { throw 'Unexpected portable entry' }
-        if ((Get-FileHash $entry.FullName).Hash -ne (Get-FileHash "DH-Windows/$($entry.Name)").Hash) { throw "Wrong portable file: $($entry.Name)" }
-    }
-    Test-DH $exe '便携版' -ReplacePortable
+    $payload = (New-Item -ItemType Directory (Join-Path $root 'payload')).FullName
+    & $SevenZip x "-o$payload" $setup | Out-Null
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path "$payload\dh.exe")) { throw 'Cannot extract the actual installer payload' }
+    $files = @('dh.exe')
+    if (Test-Path "$payload\WebView2Loader.dll") { $files += 'WebView2Loader.dll' }
+    Test-DH "$payload\dh.exe" '安装版'
     if (!(Test-Path "$root\data\dh.sqlite") -or !(Test-Path $env:WEBVIEW2_USER_DATA_FOLDER)) { throw 'Smoke profile isolation failed' }
     if ($Install) {
         if ($IsolatedInstall) {
             # Do not run the real installer on a machine where DH is already installed.
-            $payload = (New-Item -ItemType Directory (Join-Path $root 'payload')).FullName
-            $files = @(Get-ChildItem -LiteralPath $portable.FullName -File | Where-Object { $_.Name -in @('DH.exe','WebView2Loader.dll') } | ForEach-Object { $_.Name })
-            & $SevenZip e "-o$payload" $setup @files | Out-Null
-            if ($LASTEXITCODE -ne 0 -or !(Test-Path "$payload\dh.exe")) { throw 'Cannot extract the actual installer payload' }
             $setup = Join-Path $root 'test-setup.exe'
             & "$PSScriptRoot/windows.ps1" -SmokeId $env:DH_SMOKE_ID
             if ((Get-Item -LiteralPath $setup).VersionInfo.ProductName -cne $name) { throw 'Refusing to install without a unique name' }

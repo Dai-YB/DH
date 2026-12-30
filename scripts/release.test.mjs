@@ -8,7 +8,6 @@ const files = {
   repo: "test/DH",
   version: "1.2.3",
   setup: Buffer.from("MZsetup"),
-  portable: Buffer.from("PKportable"),
   publicKey: Buffer.from(
     pair.publicKey.export({ format: "jwk" }).x,
     "base64url",
@@ -36,18 +35,12 @@ const draft = {
   prerelease: false,
   tag_name: `v${files.version}`,
   body: notes.replaceAll("\n", "\r\n"),
-  assets: [
-    asset(2, "portable.zip", files.portable),
-    asset(1, "setup.exe", files.setup),
-  ],
+  assets: [asset(1, "setup.exe", files.setup)],
 };
 
-test("accepts a complete uploaded draft with signed notes in either attachment order", () => {
+test("accepts only the installer with signed release notes", () => {
   verifyDraft(draft, local);
-  verifyDraft(
-    { ...draft, body: notes.trimEnd(), assets: [...draft.assets].reverse() },
-    local,
-  );
+  verifyDraft({ ...draft, body: notes.trimEnd() }, local);
 });
 
 test("rejects incomplete, unexpected or inconsistent uploads", () => {
@@ -58,12 +51,13 @@ test("rejects incomplete, unexpected or inconsistent uploads", () => {
     (d) => (d.body += "\n"),
     (d) => d.assets.pop(),
     (d) => d.assets.push(d.assets[0]),
-    (d) => (d.assets[1].id = d.assets[0].id),
-    (d) => (d.assets[1].name = d.assets[0].name),
+    (d) => (d.assets[0].id = 0),
+    (d) => (d.assets[0].name = "DH-1.2.3-windows-x64-portable.zip"),
+    (d) => d.assets.push(asset(2, "portable.zip", Buffer.from("PK"))),
     (d) => (d.assets[0].state = "starter"),
     (d) => d.assets[0].size++,
-    (d) => delete d.assets[1].digest,
-    (d) => (d.assets[0].digest = d.assets[1].digest),
+    (d) => delete d.assets[0].digest,
+    (d) => (d.assets[0].digest = "invalid"),
   ]) {
     const modified = structuredClone(draft);
     change(modified);
@@ -82,7 +76,7 @@ test("verifies the uploaded signature, repository and signed hashes independentl
   assert.throws(
     () =>
       verifyDraft(
-        { ...draft, assets: [draft.assets[0], asset(1, "setup.exe", setup)] },
+        { ...draft, assets: [asset(1, "setup.exe", setup)] },
         { ...local, setup },
       ),
     /Signed digest mismatch/,

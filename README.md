@@ -2,7 +2,7 @@
 <h1 align="center">DH</h1>
 <p align="center">在本机读代码、改文件、跑测试的桌面编程智能体</p>
 <p align="center">
-  <a href="https://github.com/Dai-YB/DH/releases/latest"><strong>Releases · v0.1.2</strong></a> ·
+  <a href="https://github.com/Dai-YB/DH/releases/latest"><strong>Releases · v0.1.3</strong></a> ·
   <a href="docs/guide.md">使用指南</a> ·
   <a href="docs/agent-comparison.md">架构对照</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
@@ -15,13 +15,13 @@
 
 ## 开始使用
 
-1. 从 [GitHub Releases](https://github.com/Dai-YB/DH/releases/latest) 获取 Windows x64 安装版或便携版。便携版请完整解压后运行 `DH.exe`。
+1. 从 [GitHub Releases](https://github.com/Dai-YB/DH/releases/latest) 下载 Windows x64 安装程序（`setup.exe`），运行后按提示安装。
 2. 在 **设置 → 模型设置** 中添加供应商，选择支持工具调用的模型并测试连接。
 3. 点击 **选择项目**，授权工作目录。例如，试着让 DH「找出窄窗口下工具栏重叠的原因，修复后运行界面测试」。
 
 ![DH 常规设置](docs/images/settings.png)
 
-*截图使用演示数据。0.1.0 用户请先从 Releases 手动升级一次，后续可在应用内更新。*
+*截图使用演示数据。v0.1.2 及更早版本请先从托盘退出 DH，手动安装新版一次。之后可在「帮助 → 检查更新」中升级。*
 
 ## 从计划到交付
 

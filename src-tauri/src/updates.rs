@@ -1,8 +1,8 @@
-//! Windows releases have exactly two assets. The signed index lives in the release notes.
+//! Windows releases have one signed installer. The signed index lives in the release notes.
 #[cfg(test)]
 mod tests;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use futures_util::StreamExt;
 use ring::{digest, signature};
@@ -11,9 +11,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::Read,
     os::windows::process::CommandExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
@@ -31,8 +31,6 @@ const KEY: &str = match option_env!("DH_UPDATE_PUBLIC_KEY") {
 };
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const MAX_PACKAGE: u64 = 128 * 1024 * 1024;
-const EXE: &str = "DH.exe";
-const LOADER: &str = "WebView2Loader.dll";
 
 pub fn installed() -> bool {
     matches!(
@@ -43,6 +41,7 @@ pub fn installed() -> bool {
 
 pub fn configured() -> bool {
     cfg!(all(target_arch = "x86_64", feature = "custom-protocol"))
+        && installed()
         && REPO.split('/').count() == 2
         && REPO.split('/').all(|s| {
             !s.is_empty()
@@ -60,7 +59,6 @@ struct Manifest {
     version: String,
     notes: String,
     setup: String,
-    portable: String,
 }
 
 pub struct Pending {
@@ -97,13 +95,7 @@ impl Pending {
     }
 }
 
-fn release(
-    info: &Value,
-    repo: &str,
-    key: &[u8],
-    current: &str,
-    installed: bool,
-) -> Result<Option<Pending>> {
+fn release(info: &Value, repo: &str, key: &[u8], current: &str) -> Result<Option<Pending>> {
     ensure!(
         info["draft"] == false && info["prerelease"] == false && info["published_at"].is_string(),
         "不是已发布的稳定版本"
@@ -134,33 +126,23 @@ fn release(
     let m: Manifest = serde_json::from_slice(&payload)?;
     ensure!(m.repo == repo && m.version == tag, "发布来源或版本不匹配");
     let assets = info["assets"].as_array().context("缺少发布文件")?;
-    let asset = |suffix: &str, hash: &str| -> Result<_> {
-        let name = format!("DH-{tag}-windows-x64-{suffix}");
-        let mut matches = assets.iter().filter(|x| x["name"] == name);
-        let item = matches.next().context("发布文件尚未齐全")?;
-        ensure!(
-            matches.next().is_none() && item["state"] == "uploaded",
-            "发布文件重复或尚未就绪"
-        );
-        let size = item["size"].as_u64().context("缺少文件大小")?;
-        let digest = B64.decode(hash)?;
-        ensure!(
-            (1..=MAX_PACKAGE).contains(&size) && digest.len() == 32,
-            "发布文件信息无效"
-        );
-        Ok((
-            item["id"].as_u64().context("发布文件 ID 无效")?,
-            size,
-            digest,
-        ))
+    let [item] = assets.as_slice() else {
+        anyhow::bail!("发布必须仅包含一个 Windows 安装包");
     };
-    let setup = asset("setup.exe", &m.setup)?;
-    let zip = asset("portable.zip", &m.portable)?;
     ensure!(
-        setup.0 != zip.0 && setup.0 != 0 && zip.0 != 0,
-        "发布文件 ID 无效"
+        item["name"] == format!("DH-{tag}-windows-x64-setup.exe") && item["state"] == "uploaded",
+        "安装包名称错误或尚未就绪"
     );
-    let (asset, size, hash) = if installed { setup } else { zip };
+    let asset = item["id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .context("安装包 ID 无效")?;
+    let size = item["size"].as_u64().context("缺少安装包大小")?;
+    let hash = B64.decode(m.setup)?;
+    ensure!(
+        (1..=MAX_PACKAGE).contains(&size) && hash.len() == 32,
+        "安装包信息无效"
+    );
     Ok(Some(Pending {
         version: m.version,
         notes: m.notes,
@@ -257,7 +239,6 @@ pub async fn check(state: &mut Option<Pending>, confirming: bool) -> Result<Valu
         REPO,
         &B64.decode(KEY)?,
         CURRENT,
-        installed(),
     )?;
     Ok(reconcile(state, next, confirming))
 }
@@ -298,81 +279,6 @@ pub async fn download(
     Ok(update.view())
 }
 
-// Only the two program files may be replaced. Unknown entries, duplicate names and
-// nested paths are refused; session data and unrelated portable files are untouched.
-fn unpack(package: &Path, dest: &Path) -> Result<Vec<&'static str>> {
-    let mut zip = zip::ZipArchive::new(File::open(package)?)?;
-    let mut files = Vec::new();
-    ensure!(zip.len() == 1 || zip.len() == 2, "便携包文件数量无效");
-    for i in 0..zip.len() {
-        let entry = zip.by_index(i)?;
-        let name = match entry.name() {
-            EXE => EXE,
-            LOADER => LOADER,
-            _ => bail!("便携包包含未知文件"),
-        };
-        let size = entry.size();
-        ensure!(
-            entry.is_file() && !entry.is_symlink() && (1..=MAX_PACKAGE).contains(&size),
-            "无效的程序文件"
-        );
-        let mut out = File::create_new(dest.join(name))?;
-        ensure!(
-            std::io::copy(&mut entry.take(size + 1), &mut out)? == size,
-            "便携包文件不完整"
-        );
-        out.flush()?;
-        out.sync_all()?;
-        files.push(name);
-    }
-    ensure!(files.contains(&EXE), "便携包缺少 DH.exe");
-    Ok(files)
-}
-
-fn replace_portable(
-    package: &Path,
-    folder: &Path,
-    launch: impl FnOnce(&Path) -> Result<()>,
-) -> Result<()> {
-    let stage = tempfile::Builder::new()
-        .prefix(".dh-update-")
-        .tempdir_in(folder)?;
-    let files = unpack(package, stage.path())?;
-    let mut replaced = Vec::new();
-    let result = (|| {
-        for name in files {
-            let target = folder.join(name);
-            let backup = stage.path().join(format!("{name}.old"));
-            let exists = target.try_exists()?;
-            if exists {
-                ensure!(target.symlink_metadata()?.is_file(), "更新目标不是常规文件");
-                fs::rename(&target, &backup)?;
-            }
-            replaced.push((target.clone(), backup, exists));
-            fs::rename(stage.path().join(name), target)?;
-        }
-        launch(stage.path())
-    })();
-    if let Err(error) = result {
-        for (target, backup, exists) in replaced.into_iter().rev() {
-            let restored = if exists {
-                fs::rename(&backup, &target)
-            } else if target.exists() {
-                fs::remove_file(&target)
-            } else {
-                Ok(())
-            };
-            if restored.is_err() {
-                bail!("还原失败，旧文件保留在 {}", stage.keep().display());
-            }
-        }
-        return Err(error);
-    }
-    // Windows can keep the old image mapped until this process exits.
-    let _ = stage.keep();
-    Ok(())
-}
-
 fn verified_stage(update: &mut Pending, version: &str) -> Result<TempDir> {
     ensure!(update.version == version, "版本已变化，请重新检查");
     ensure!(
@@ -388,55 +294,26 @@ fn verified_stage(update: &mut Pending, version: &str) -> Result<TempDir> {
 }
 
 pub fn install(update: &mut Pending, version: &str) -> Result<()> {
+    ensure!(installed(), "请先安装 DH 再使用应用内更新");
     let stage = verified_stage(update, version)?;
     let package = stage.path().join("package");
     let exe = std::env::current_exe()?;
     let folder = exe.parent().context("无法定位 DH")?;
-    if installed() {
-        let setup = stage.path().join("setup.exe");
-        fs::rename(package, &setup)?;
-        // NSIS requires the unquoted /D= directory to be the last argument.
-        let mut dest = std::ffi::OsString::from("/D=");
-        dest.push(folder);
-        Command::new(setup)
-            .args(["/P", "/UPDATE", "/R"])
-            .raw_arg(dest)
-            .current_dir(stage.path())
-            .spawn()?;
-        let _ = stage.keep();
-    } else {
-        ensure!(
-            exe.file_name().is_some_and(|v| v.eq_ignore_ascii_case(EXE)),
-            "请先将便携版程序恢复为 DH.exe"
-        );
-        replace_portable(&package, folder, |stage| {
-            Command::new(folder.join(EXE))
-                .current_dir(folder)
-                .env("DH_PREVIOUS_BUILD", stage.file_name().unwrap())
-                .spawn()?;
-            Ok(())
-        })
-        .context("原位更新失败，请检查便携目录是否可写")?;
-    }
+    let setup = stage.path().join("setup.exe");
+    fs::rename(package, &setup)?;
+    // NSIS requires the unquoted /D= directory to be the last argument.
+    let mut dest = std::ffi::OsString::from("/D=");
+    dest.push(folder);
+    Command::new(setup)
+        .args(["/P", "/UPDATE", "/R"])
+        .raw_arg(dest)
+        .current_dir(stage.path())
+        .spawn()?;
+    let _ = stage.keep();
     Ok(())
 }
 
-pub fn previous_build() -> Option<PathBuf> {
-    let name = std::env::var("DH_PREVIOUS_BUILD").ok()?;
-    let suffix = name.strip_prefix(".dh-update-")?;
-    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some(std::env::current_exe().ok()?.parent()?.join(name))
-}
-
-pub fn cleanup(data: &Path, previous: Option<PathBuf>) {
-    if let Some(dir) = previous.filter(|d| d.symlink_metadata().is_ok_and(|m| m.is_dir())) {
-        for name in ["DH.exe.old", "WebView2Loader.dll.old"] {
-            let _ = fs::remove_file(dir.join(name));
-        }
-        let _ = fs::remove_dir(dir);
-    }
+pub fn cleanup(data: &Path) {
     if let Ok(entries) = fs::read_dir(data) {
         for e in entries.flatten().filter(|e| {
             e.file_name().to_string_lossy().starts_with("dh-update-")

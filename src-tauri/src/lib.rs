@@ -557,7 +557,7 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
                 if updates::installed() {
                     "安装版"
                 } else {
-                    "便携版"
+                    "开发版"
                 },
                 updates::configured(),
             );
@@ -1243,8 +1243,6 @@ pub fn run() {
             #[cfg(windows)]
             let data = windows_profile(data)?;
             std::fs::create_dir_all(&data)?;
-            #[cfg(windows)]
-            let previous = updates::previous_build();
             #[cfg(desktop)]
             {
                 let lock = std::fs::File::options()
@@ -1253,16 +1251,7 @@ pub fn run() {
                     .create(true)
                     .truncate(false)
                     .open(data.join("instance.lock"))?;
-                #[cfg(windows)]
-                let retries = if previous.is_some() { 100 } else { 0 };
-                #[cfg(not(windows))]
-                let retries = 0;
-                if !(0..=retries).any(|attempt| {
-                    if attempt > 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                    fs2::FileExt::try_lock_exclusive(&lock).is_ok()
-                }) {
+                if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
                     rfd::MessageDialog::new()
                         .set_title("DH")
                         .set_description("DH 已在运行，请切回已打开的窗口。")
@@ -1271,10 +1260,9 @@ pub fn run() {
                 }
                 app.manage(lock);
             }
-            // Retain the previous build if opening or migrating the database fails.
             let core = Core::new(Some(app.handle().clone()), data)?;
             #[cfg(windows)]
-            updates::cleanup(&core.data, previous);
+            updates::cleanup(&core.data);
             #[cfg(windows)]
             if let Err(error) = taskbar::setup_tray(app.handle()) {
                 eprintln!("无法初始化系统托盘: {error}");

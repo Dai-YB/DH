@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { services } from "./services.ts";
 
 const base = "https://v3.agents-anywhere.com/api/control";
-const version = "0.1.2";
+const version = "0.1.3";
 const output = (event) => process.stdout.write(JSON.stringify(event) + "\n");
 const pending = new Map();
 let started = false,

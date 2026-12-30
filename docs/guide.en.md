@@ -6,7 +6,7 @@
 
 The installer is a single download. `DH.exe` embeds the frontend assets and local execution engine. Both editions use the system WebView2 runtime to render the interface. Your configured provider supplies the model, so the download contains no model weights.
 
-1. Run `DH-<version>-windows-x64-setup.exe`, or extract the entire `DH-<version>-windows-x64-portable.zip` to a writable directory before launching `DH.exe`. If the archive includes `WebView2Loader.dll`, keep it beside `DH.exe`.
+1. Download `DH-<version>-windows-x64-setup.exe` from [GitHub Releases](https://github.com/Dai-YB/DH/releases/latest) and run the installation wizard.
 2. Open **Settings → Models → Add provider**. Select the actual API format, enter the base URL and supply your own API key. A bare host gets `/v1` or `/v1beta` for Gemini. Include the full API root for gateways with a path prefix, e.g. `https://example.com/proxy/v1`.
 3. Fetch and select models, or enter a model ID manually. The default filter starts in April of the catalog year and keeps selected and undated models. Search to find older entries. Connection and tool tests send real requests and may incur charges. Save the provider and select model and reasoning effort together in the composer. A manual effort choice applies across chats, models and restarts on this device. Reset the slider to use each model’s default. Queued tasks retain their original effort.
 4. Choose a local project through the system folder picker, or add a trusted SSH workspace under **Settings → Connections → SSH**. Standalone chats have no workspace by default. You can grant a dedicated folder to new standalone chats in General settings.
@@ -90,7 +90,7 @@ Fetch the catalog and select `provider/model` entries, one `group/id`, or both. 
 
 ### Data and permissions
 
-- Both packages use per-user application data, normally `%LOCALAPPDATA%\dev.dh.workbench` on Windows. Portable means no installation, not that your data travels in the ZIP. Sessions, activity and settings are stored in SQLite. API keys use the operating system credential manager. Open the program and data folders from **Settings → General → Local storage**. The chat database is not an encrypted vault.
+- DH uses per-user application data, normally `%LOCALAPPDATA%\dev.dh.workbench` on Windows. Sessions, activity and settings are stored in SQLite. API keys use the operating system credential manager. Open the program and data folders from **Settings → General → Local storage**. The chat database is not an encrypted vault.
 - Choose **Read only**, **Ask first** or **Full access**. **Files only** removes shell, Git, MCP, hooks and window actions from the agent, not from manual workbench controls. This switch alone is not an OS sandbox. Ordinarily, authorized shell commands, MCP servers and hooks may access external files or the network.
 - The optional **Windows system sandbox** runs agent PowerShell in an AppContainer without network capabilities, inside a limited job object. Each command gets a disposable project copy (8,192 entries, 64 MiB; skips links, `.git`, `.env*`, `node_modules`, `target`, etc.). Changes do not persist. Use the built-in file tools for persistent edits. There is no unrestricted fallback. Agent Git, MCP, hooks, window actions and SSH commands are disabled. Manual Git actions and model traffic are outside this boundary. It is not a VM; resources visible to Windows app packages may remain readable.
 - On Windows, use `/browser localhost:5173` or an HTTP(S) URL to open the side panel. Up to ten tabs can stay alive across chats. Tabs are grouped by project and session and may share sign-ins in a dedicated browser profile. Screenshots stay in the local preview. The text reader and CLI `/fetch URL` request public content without browser cookies. Use `/open [system|edge|chrome] URL` to open a link externally. DH has no control over those external tabs.
@@ -118,7 +118,7 @@ npm ci
 npm run desktop
 ```
 
-Release checks extract the portable ZIP and use a local mock provider to verify streaming, file access, a PowerShell readback and a denied write. The `--test cli` command below targets the build directory by default. Set `DH_CHECK_PACKAGE_DIR` to the absolute path of an extracted package to test that copy.
+Release checks use 7-Zip to extract the installer payload and use a local mock provider to verify streaming, file access, a PowerShell readback and a denied write. The `--test cli` command below targets the build directory by default. Set `DH_CHECK_PACKAGE_DIR` to the absolute path of an extracted package to test that copy.
 
 Close the development window, then run from the project root:
 
@@ -152,13 +152,13 @@ powershell.exe -NoProfile -File scripts/windows-smoke.ps1 -IsolatedInstall -Seve
 
 ## Releases and updates
 
-To upgrade from v0.1.0 or an unconfigured preview, quit DH and get the matching package from [GitHub Releases](https://github.com/Dai-YB/DH/releases). Run the installer in the existing directory or extract the portable ZIP over the old files. Keep your application data.
+For v0.1.2 and earlier, save your work, quit DH from the tray and run the installer from [GitHub Releases](https://github.com/Dai-YB/DH/releases/latest) once. Older updaters require both packages. Keep the existing installation directory if you have one. Sessions and settings stay in your user profile.
 
 Updates require a publicly readable GitHub repository and an Ed25519 public key at build time. Replace unconfigured local previews with the first configured build manually. Look for an update in the upper-left corner or under **Help → Check for updates**. Only newer stable versions qualify. Rebuilding the same version does not distribute an update.
 
-Starting with the official v0.1.1 build, choose **Update and restart** to download the matching package, verify it and recheck the signed release online. Closing the panel during download cancels the restart. An offline check, a withdrawn release, a changed package or a failed integrity check blocks installation. Save your edits, finish tasks, clear pending messages first. The installer targets the existing directory; portable updates replace only `DH.exe` and the optional `WebView2Loader.dll` supplied in the archive, in place. Do not rename the portable executable.
+Starting with the official v0.1.3 build, choose **Update and restart** to download the matching package, verify it and recheck the signed release online. Closing the panel during download cancels the restart. An offline check, a withdrawn release, a changed package or a failed integrity check blocks installation. Save your edits, finish tasks, clear pending messages first. The installer targets the existing directory.
 
-The [Windows release workflow](../.github/workflows/windows-release.yml) expects repository variable `DH_UPDATE_PUBLIC_KEY` (Base64 of the raw 32-byte key), secret `DH_UPDATE_PRIVATE_KEY` (Base64 of PKCS#8 DER), and optionally `DH_RELEASE_NOTES`. Never commit the private key or ship it with a client. Versions 0.1.0 through 0.1.2 used locally verified packages. For subsequent releases, keep the same signing key. A matching `vX.Y.Z` tag triggers tests, compilation, packaging, Windows installation checks, metadata signing and draft upload. Before publishing that draft, the workflow verifies the signature again and checks both uploaded names, states, sizes and GitHub SHA-256 digests against the local packages. Signed update metadata is separate from Windows Authenticode publisher signing.
+The [Windows release workflow](../.github/workflows/windows-release.yml) expects repository variable `DH_UPDATE_PUBLIC_KEY` (Base64 of the raw 32-byte key), secret `DH_UPDATE_PRIVATE_KEY` (Base64 of PKCS#8 DER), and optionally `DH_RELEASE_NOTES`. Never commit the private key or ship it with a client. Versions 0.1.0 through 0.1.3 used locally verified packages. For subsequent releases, keep the same signing key. A matching `vX.Y.Z` tag triggers tests, compilation, packaging, Windows installation checks, metadata signing and draft upload. Before publishing that draft, the workflow verifies the signature again and checks the name, state, size and GitHub SHA-256 digest of the sole installer against the local build. Signed update metadata is separate from Windows Authenticode publisher signing.
 
 ### Traces and cache
 
