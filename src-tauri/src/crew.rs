@@ -2,6 +2,7 @@
 //! model output, imported files or a child's prompt. A team uses the workflow
 //! scheduler and its existing permission, cancellation and recovery records.
 mod brief;
+mod dispatch;
 use crate::{
     context, flows,
     store::{Job, Settings},
@@ -20,6 +21,7 @@ pub enum Intent<'a> {
         count: usize,
         goal: &'a str,
         assignments: Vec<Step>,
+        automatic: bool,
     },
 }
 
@@ -27,7 +29,7 @@ static COUNT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)(?:使用|调用|启动|开启|派出|调度|安排|分配|派|用|请|让|^|\buse\s+|\blaunch\s+|\bdispatch\s+|\bspawn\s+)\s*([0-9]+|十二|十一|[零一二两三四五六七八九十])\s*(?:个|名|位)?\s*(?:子?智能体|(?:sub[- ]?)?agents?(?-u:\b))").unwrap()
 });
 static SOLO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:不要|禁止|无需|别|不需要|不用|不允许|不想|不可|不再|不)[^。；，,\n]{0,10}(?:委派|多智能体|子智能体|智能体协作|[0-9一二三四五六七八九十两]+\s*个?智能体|agents?)|只用主模型|只用主智能体|单智能体(?:执行|完成|模式)|\b(?:no|without|do not use) (?:sub[- ]?)?agents?\b").unwrap()
+    Regex::new(r"(?i)(?:不要|禁止|无需|别|不需要|不用|不允许|不想|不可|不再|不)[^。；，,\n]{0,10}(?:委派|组队|自动调度|多智能体|子智能体|智能体协作|[0-9一二三四五六七八九十两]+\s*个?智能体|agents?)|只用主模型|只用主智能体|单智能体(?:执行|完成|模式)|\b(?:no|without|do not use) (?:sub[- ]?)?agents?\b").unwrap()
 });
 static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:第|agent *|智能体 *|成员 *)([0-9]+|十二|十一|[一二两三四五六七八九十])(?:个|名|位)?(?:智能体)? *(?:负责|[:：]|[.、]) *(.+)$").unwrap()
@@ -239,6 +241,7 @@ pub fn intent(body: &str, smart: bool, project: bool) -> Result<Intent<'_>> {
             count,
             goal,
             assignments,
+            automatic: false,
         });
     }
     if body.starts_with('/') {
@@ -270,6 +273,9 @@ pub fn intent(body: &str, smart: bool, project: bool) -> Result<Intent<'_>> {
         {
             break;
         }
+        if SOLO.is_match(line.split(['`', '"', '“']).next().unwrap_or("")) {
+            return Ok(Intent::Solo);
+        }
         if line.contains(['`', '"', '“', '?', '？']) {
             continue;
         }
@@ -291,9 +297,6 @@ pub fn intent(body: &str, smart: bool, project: bool) -> Result<Intent<'_>> {
             ],
         ) {
             break;
-        }
-        if SOLO.is_match(line) {
-            return Ok(Intent::Solo);
         }
         directives.push(line);
     }
@@ -368,6 +371,11 @@ pub fn intent(body: &str, smart: bool, project: bool) -> Result<Intent<'_>> {
         .filter_map(|line| MEMBER.captures(line))
         .collect();
     let named_team = numbered.len() >= 2 && contains(first, &["智能体", "Agent ", "agent "]);
+    if smart && count.is_none() && !explicit && !named_team && !across_domains {
+        if let Some(route) = dispatch::route(body, first, project) {
+            return Ok(route);
+        }
+    }
     if count.is_none() && !explicit && !broad && !across_domains && !named_team {
         return Ok(Intent::Normal);
     }
@@ -431,6 +439,7 @@ pub fn intent(body: &str, smart: bool, project: bool) -> Result<Intent<'_>> {
         count: count.unwrap_or(assignments.len()),
         goal: body,
         assignments,
+        automatic: false,
     })
 }
 

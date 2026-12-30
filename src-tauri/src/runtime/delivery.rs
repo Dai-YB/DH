@@ -137,6 +137,9 @@ pub(super) fn missed(text: &str) -> bool {
             "<!doctype",
             "<html",
             "<svg",
+            "sandbox:/mnt/data/",
+            "(/mnt/data/",
+            "点击查看或下载",
             "已保存",
             "已写入",
             "已创建",
@@ -164,5 +167,7 @@ mod tests {
         assert_eq!(intent("/plan 创建网页"), Intent::Ordinary);
         assert!(!missed("无法保存文件，以下为源代码 ```html"));
         assert!(missed("已创建 demo.html"));
+        assert!(missed("[预览页面](sandbox:/mnt/data/demo.html)"));
+        assert!(!missed("无法保存 [页面](sandbox:/mnt/data/demo.html)"));
     }
 }

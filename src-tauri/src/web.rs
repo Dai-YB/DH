@@ -151,12 +151,42 @@ pub async fn fetch(raw: &str) -> Result<Value> {
     .context("网页读取超时")?
 }
 #[cfg(windows)]
+fn open_default(url: &Url) -> Result<()> {
+    use windows_sys::Win32::{
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        UI::Shell::ShellExecuteW,
+    };
+    let wide: Vec<u16> = url.as_str().encode_utf16().chain([0]).collect();
+    // SAFETY: wide is a validated, NUL-terminated HTTP(S) URL and stays alive for
+    // the call. Balance only COM initializations made on this worker thread.
+    let outcome = unsafe {
+        let initialized = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let result = ShellExecuteW(
+            std::ptr::null_mut(),
+            windows_sys::core::w!("open"),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        );
+        if initialized >= 0 {
+            CoUninitialize();
+        }
+        result as isize
+    };
+    ensure!(
+        outcome > 32,
+        "无法启动默认浏览器（Windows {outcome}），请检查 HTTPS 默认应用或复制链接"
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
 pub fn launch(raw: &str, target: &str) -> Result<()> {
     use std::{path::PathBuf, process::Command};
     let u = url(raw)?;
     let path = match target {
-        "system" => PathBuf::from(std::env::var_os("SystemRoot").context("未找到 Windows")?)
-            .join("explorer.exe"),
+        "system" => return open_default(&u),
         "edge" | "chrome" => {
             let name = if target == "edge" {
                 "Microsoft/Edge/Application/msedge.exe"

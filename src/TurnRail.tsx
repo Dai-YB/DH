@@ -1,3 +1,4 @@
+import { watchMenu } from "./menuDismiss";
 import {
   batch,
   createEffect,
@@ -260,28 +261,24 @@ export function TurnRail(props: {
     props.items.length;
     measure();
   });
+  const previewOpen = createMemo(() => !!hint());
+  createEffect(() => {
+    if (!previewOpen()) return;
+    watchMenu(
+      (node) => rail?.contains(node) || !!card?.contains(node),
+      hide,
+      listOpen(),
+    );
+  });
   onMount(() => {
     const scroll = props.scroll;
     const observer = new ResizeObserver(measure);
     observer.observe(scroll);
     observer.observe(scroll.querySelector(".thread")!);
     scroll.addEventListener("scroll", measure, { passive: true });
-    const outside = (event: Event) => {
-      if (
-        listOpen() &&
-        event.target instanceof Node &&
-        !card?.contains(event.target)
-      )
-        hide();
-    };
-    document.addEventListener("pointerdown", outside);
-    // A native or accessibility focus handoff may blur with no related target.
-    document.addEventListener("focusin", outside);
     onCleanup(() => {
       observer.disconnect();
       scroll.removeEventListener("scroll", measure);
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
     });
   });
   onCleanup(() => {

@@ -1,20 +1,21 @@
 <p align="center"><img src="public/dh.svg" width="84" height="84" alt="DH"></p>
 <h1 align="center">DH</h1>
-<p align="center">在你的项目里读代码、改文件、跑测试的桌面编程智能体</p>
+<p align="center">在本机读代码、改文件、跑测试的桌面编程智能体</p>
 <p align="center">
-  <a href="https://github.com/Dai-YB/DH/releases"><strong>Releases</strong></a> ·
+  <a href="https://github.com/Dai-YB/DH/releases/latest"><strong>Releases · v0.1.2</strong></a> ·
   <a href="docs/guide.md">使用指南</a> ·
+  <a href="docs/agent-comparison.md">架构对照</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
   <a href="README.en.md">English</a>
 </p>
 
-连接自己的模型服务，选择项目，交给 DH 一项具体任务。你可以随时查看它读过哪些文件、执行了哪些命令，以及最后改了什么。无需注册 DH 账号。
+接入你自己的模型，选中一个项目，就可以用自然语言交代任务。DH 在你的电脑上执行操作，边做边显示进度。展开任一步，就能查看命令输出和文件改动。
 
 ![DH 首页](docs/images/home.png)
 
 ## 开始使用
 
-1. 从 [GitHub Releases](https://github.com/Dai-YB/DH/releases) 获取 Windows x64 安装版或便携版。便携版请完整解压后运行 `DH.exe`。
+1. 从 [GitHub Releases](https://github.com/Dai-YB/DH/releases/latest) 获取 Windows x64 安装版或便携版。便携版请完整解压后运行 `DH.exe`。
 2. 在 **设置 → 模型设置** 中添加供应商，选择支持工具调用的模型并测试连接。
 3. 点击 **选择项目**，授权工作目录。例如，试着让 DH「找出窄窗口下工具栏重叠的原因，修复后运行界面测试」。
 
@@ -22,11 +23,18 @@
 
 *截图使用演示数据。0.1.0 用户请先从 Releases 手动升级一次，后续可在应用内更新。*
 
-## 在同一会话里完成工作
+## 从计划到交付
 
-- **先规划，再动手。** 用 `/plan` 拆解任务，用 `/grill-me` 澄清需求，或用 `/swarm` 分配并行工作。
-- **跟进执行过程。** 展开工作记录查看命令输出和文件变更。下一条任务可以先排队，发送前仍可编辑。
-- **直接查看成品。** 点击回复中的 HTML 或 SVG 文件，在右侧预览，随时切换源码。
+> 先找出分页重复的原因，等我确认方案后再改。修好后补一个回归测试。
+
+- **先看方案**　输入 `/plan` 制定计划。开启自动组队后，DH 可以并行处理独立任务，有依赖的步骤按顺序执行。
+- **跟进进度**　回复随生成逐步显示。你可以展开命令查看详情，也可以把下一条要求放进队列，发送前随时修改。
+- **检查成果**　文件直接保存到本机。点击 HTML 或 SVG 文件，就能在对话右侧预览，拖动分隔线可调整宽度。
+- **分享完整对话**　保存 Markdown 只写入本机。创建只读链接时，DH 会在本机加密快照并上传到 PrivateBin.net。持有链接的人可在 24 小时内查看，请先检查内容。
+
+## 手机控制（实验性）
+
+点击侧栏的 **手机控制**，通过 Agents Anywhere 官方云登录。授权范围包括本机所有未归档会话。当前云连接不支持端到端加密，请勿用于敏感项目。[了解连接和撤销授权的方式](docs/guide.md#手机连接)
 
 ## 开发
 
@@ -34,6 +42,8 @@ DH 使用 Rust、Tauri 2 和 SolidJS 构建。[开发环境、构建与测试](d
 
 源码公开。**未经授权，不允许商用。** 详见[使用条款](LICENSE)。
 
+DH 使用 HarmonyOS Sans 字体。[查看第三方许可与版权声明](public/THIRD-PARTY-NOTICES.txt)
+
 ## 致谢
 
-感谢 [ZCode](https://github.com/zai-org/ZCode) 和 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 为 DH 的设计与开发提供参考。
+感谢 [ZCode](https://github.com/zai-org/ZCode)、[DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)、[Agents Anywhere](https://github.com/anywhere-labs/Agents-Anywhere) 和 [Orca Flow](https://github.com/Paul-Jeo/orca-flow) 为 DH 的设计与开发提供参考。

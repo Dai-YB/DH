@@ -116,6 +116,9 @@ pub(super) async fn read(
         drop(first);
         frames(&mut reply, &m.protocol, &value)?;
         ensure!(reply.done, "模型未返回完整 JSON 回答，请核对协议");
+        if let Some(summary) = reply.public_summary() {
+            emit(Output::Summary(summary));
+        }
         emit(Output::Text(&reply.text));
     } else {
         reply.streamed = true;

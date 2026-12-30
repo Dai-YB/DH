@@ -354,6 +354,22 @@ pub async fn window_action(action: &str, button: &str, text: &str, target: Value
         },
         "不支持此操作"
     );
+    if action == "pick" {
+        ensure!(target.is_null(), "窗口选择不接受外部目标");
+    } else {
+        ensure!(
+            target["pid"].as_u64().is_some_and(|pid| {
+                pid > 0 && pid <= i32::MAX as u64 && pid != u64::from(std::process::id())
+            }) && target["window"].as_i64().is_some_and(|hwnd| hwnd > 0)
+                && target["born"]
+                    .as_str()
+                    .is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n > 0))
+                && target["title"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && !s.contains('\0')),
+            "授权窗口标识无效，未执行操作"
+        );
+    }
     let path =
         std::path::PathBuf::from(std::env::var_os("SystemRoot").context("没有找到 Windows")?)
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
@@ -361,6 +377,7 @@ pub async fn window_action(action: &str, button: &str, text: &str, target: Value
     c.current_dir(path.parent().unwrap()).args([
         "-NoProfile",
         "-NonInteractive",
+        "-MTA",
         "-Command",
         include_str!("window.ps1"),
     ]);
@@ -368,19 +385,32 @@ pub async fn window_action(action: &str, button: &str, text: &str, target: Value
         &serde_json::json!({"owner":std::process::id(),"action":action,"button":button,"text":text,"target":target}),
     )?;
     // Do not disclose names of other windows or OS diagnostics to the model.
+    let unresolved = "无法确认窗口操作结果，请用户核实，不要重试。";
     let raw = timeout(Duration::from_secs(12), capture(c, args, 128 * 1024))
         .await
         .ok()
         .and_then(|r| r.ok())
-        .context("窗口已变化、控件不唯一或无法确认执行结果。请用户核实，不要重试。")?;
-    let result: Value = serde_json::from_str(&raw).context("未取得窗口响应")?;
+        .context(unresolved)?;
+    let result: Value = serde_json::from_str(&raw).ok().context(unresolved)?;
+    if let Some(reason) = result["reason"].as_str() {
+        let message = match reason {
+            "window" => "授权窗口已关闭或标识发生变化",
+            "ambiguous" => "存在多个同名控件，无法确认目标",
+            "missing" => "未找到名称完全匹配、可见且允许操作的控件",
+            "changed" => "目标控件的状态或名称已变化",
+            "readonly" => "目标输入框为只读",
+            "unsupported" => "目标控件不支持所请求的自动化操作",
+            _ => bail!(unresolved),
+        };
+        bail!("{message}，未执行操作。请用户核实，不要重试。");
+    }
     ensure!(
         if matches!(action, "press" | "fill" | "scroll") {
             result == true
         } else {
             result.is_array()
         },
-        "未取得有效窗口响应"
+        "{unresolved}"
     );
     Ok(result)
 }

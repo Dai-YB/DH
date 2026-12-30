@@ -147,13 +147,6 @@ export function Updates() {
           Releases
         </button>
       </div>
-      <Show when={!platform.updates}>
-        <small class="muted">
-          {platform.os === "windows"
-            ? "此版本尚未配置 GitHub 更新源，不会自动联网。"
-            : "此平台暂未开放在线更新。"}
-        </small>
-      </Show>
       <Show when={release()}>
         {(r) => (
           <>

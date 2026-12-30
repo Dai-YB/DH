@@ -121,3 +121,5 @@ self.onmessage = async ({
   }
   self.postMessage(null);
 };
+
+self.postMessage({ ready: true });

@@ -1,0 +1,235 @@
+.phone-settings {
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  line-break: strict;
+}
+.phone-settings footer,
+.phone-settings .device-tile {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.phone-settings .device-tile {
+  width: 3rem;
+  height: 3rem;
+  flex: none;
+  border-radius: 14px;
+  background: var(--hover);
+  justify-content: center;
+}
+.phone-settings .device-tile svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  stroke-width: 1.75;
+}
+.phone-settings p:not(.danger) {
+  font-size: 1rem;
+  color: var(--secondary);
+  line-height: 1.65;
+  margin: 4px 0;
+}
+.phone-login .phone-alert {
+  width: 100%;
+  margin: 0;
+  padding: 9px 12px;
+  text-align: start;
+  font-size: 1rem;
+  line-height: 1.6;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border-radius: 10px;
+}
+.phone-settings .phone-permissions strong {
+  font-weight: 600;
+}
+.phone-settings .phone-permissions,
+.phone-login .account-check {
+  text-align: left;
+  width: 100%;
+  font-size: 1rem;
+  margin-bottom: 6px;
+  padding: 14px 16px;
+  background: var(--hover);
+  border-radius: var(--card-radius);
+}
+.phone-settings .phone-permissions p:last-child {
+  margin-bottom: 0;
+}
+.phone-settings .phone-remember {
+  display: flex;
+  flex-direction: row;
+  margin: 10px 0 6px;
+  align-items: center;
+  gap: 0.55rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  font-weight: 500;
+  cursor: pointer;
+}
+.phone-remember input {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+  margin: 0;
+  accent-color: var(--action);
+  cursor: pointer;
+}
+.phone-settings #phone-remember-note {
+  font-size: 0.93rem;
+  line-height: 1.5;
+}
+dialog.phone-login {
+  padding: 0;
+  width: min(clamp(412px, 31rem, 520px), calc(100vw - 32px));
+  max-height: calc(100dvh - 38px);
+  border-radius: calc(var(--dialog-radius) + 3px);
+  margin: auto;
+  background: var(--floating, var(--paper));
+  color: var(--fg);
+  border: 1px solid var(--line);
+  box-shadow: var(--floating-shadow, var(--shadow));
+  overflow: auto;
+  overscroll-behavior: contain;
+  font: inherit;
+}
+.phone-login::backdrop {
+  background: var(--scrim, #0005);
+}
+.phone-login .login-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: clamp(20px, 1.8rem, 32px);
+  gap: 10px;
+  position: relative;
+}
+.phone-login .close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  border-radius: 50%;
+  width: 32px;
+  height: 32px;
+  justify-content: center;
+  color: var(--muted);
+}
+.phone-login .close:hover {
+  color: var(--fg);
+}
+.phone-login h2 {
+  font-size: 1.28rem;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 3px 0 0;
+  letter-spacing: -0.01em;
+}
+.phone-login.phone-settings .phone-intro {
+  max-width: 100%;
+  margin: 0 0 0.25rem;
+  text-wrap: balance;
+}
+.phone-login img {
+  width: min(192px, 100%);
+  height: auto;
+  background: white;
+  border-radius: 12px;
+  image-rendering: pixelated;
+  border: 1px solid #0001;
+}
+.phone-login .phone-code {
+  font-size: 0.93rem;
+  color: var(--secondary);
+}
+.phone-code b {
+  font: 600 1.05rem var(--mono);
+  letter-spacing: 0.07em;
+  color: var(--fg);
+}
+.phone-login.phone-settings .pill {
+  width: 100%;
+  justify-content: center;
+  min-height: max(38px, 2.8rem);
+  font-size: 1rem;
+  font-weight: 500;
+  border-radius: 999px;
+  white-space: normal;
+}
+.phone-login .pill svg.lucide[width="24"] {
+  width: 1.1em;
+  height: 1.1em;
+}
+.phone-login.phone-settings .phone-copy {
+  width: auto;
+  min-height: 2.3rem;
+  padding-block: 0.25rem;
+  color: var(--secondary);
+  font-size: 0.93rem;
+  border-color: transparent;
+}
+.phone-settings .primary.pill {
+  color: var(--inverse);
+  background: var(--action);
+}
+.phone-settings .primary.pill:not(:disabled):hover {
+  opacity: 0.84;
+}
+.phone-login footer {
+  width: 100%;
+  margin-top: 8px;
+  justify-content: space-between;
+  color: var(--secondary);
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-size: 0.93rem;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  line-height: 1.5;
+}
+.phone-login footer button {
+  flex: none;
+  min-height: 2.2rem;
+  border: 1px solid var(--line);
+  padding-inline: 0.9rem;
+  border-radius: 999px;
+  color: var(--fg);
+}
+.phone-login .phone-spinner {
+  margin: 24px;
+  animation: phone-spin 1s linear infinite;
+}
+@keyframes phone-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .phone-login .phone-spinner {
+    animation: none;
+  }
+}
+
+.phone-login .login-body:has(footer) {
+  padding-bottom: 14px;
+}
+.phone-login .pill:not(.primary, .phone-copy) {
+  border: 1px solid var(--edge, var(--line));
+}
+.phone-login .close:focus-visible {
+  outline-offset: 1px;
+}
+@media (max-height: 680px), (max-width: 420px) {
+  .phone-login .login-body {
+    padding: 18px;
+    gap: 7px;
+  }
+  .phone-login .device-tile {
+    width: 34px;
+    height: 34px;
+  }
+  .phone-login img {
+    width: min(168px, 100%);
+  }
+  .phone-login footer {
+    gap: 0.45rem;
+  }
+}

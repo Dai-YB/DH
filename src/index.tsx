@@ -1,5 +1,6 @@
 import { tr, language } from "./locale";
 import { render } from "solid-js/web";
+import { watchMenu } from "./menuDismiss";
 import {
   createEffect,
   createMemo,
@@ -11,6 +12,7 @@ import {
   Show,
 } from "solid-js";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import {
   Pin,
   PinOff,
@@ -34,6 +36,7 @@ import {
   Search,
   Server,
   Settings2,
+  Smartphone,
   Square,
   SquarePen,
   Trash2,
@@ -83,17 +86,60 @@ import { Chat } from "./Chat";
 import { SessionMenu } from "./SessionMenu";
 import { ReferenceDialog, TaskCopies } from "./References";
 import { Updates, UpdateBadge, showUpdates, startUpdates } from "./Updates";
+import "@luzixu/harmonyos-sans";
 import "./style.css";
 import "./conversation.css";
 import "./desktop.css";
 import "./design.css";
 import "./insights.css";
+import "./midnight.css";
 import { Share } from "./Share";
 import { ProjectPicker } from "./Projects";
 import { WorkflowForm } from "./Workflow";
 import { Recovery } from "./Recovery";
 import { CommandHelp } from "./Commands";
 import { useAppearance } from "./appearance";
+const PhoneControl = lazy(() => import("./PhoneSettings"));
+type PhoneState = { active: boolean; paired?: boolean; reconnecting?: boolean };
+const [phoneBadge, setPhoneBadge] = createSignal<"" | "online" | "retry">("");
+const [phoneRevision, setPhoneRevision] = createSignal(0);
+let phoneSnapshot: "retry" | "online" | "pairing" | "off" | undefined;
+function updatePhoneBadge(state: PhoneState) {
+  // Keep account, codes and pairing links out of shared UI state.
+  const snapshot = state.reconnecting
+    ? "retry"
+    : !state.active
+      ? "off"
+      : state.paired
+        ? "online"
+        : "pairing";
+  if (phoneSnapshot === snapshot) return false;
+  phoneSnapshot = snapshot;
+  setPhoneBadge(snapshot === "retry" || snapshot === "online" ? snapshot : "");
+  return true;
+}
+function trackPhone() {
+  if (!native || mobile || platform.os !== "windows") return;
+  let disposed = false;
+  const subscription = listen<PhoneState>("phone-status", ({ payload }) => {
+    if (disposed) return;
+    if (updatePhoneBadge(payload)) setPhoneRevision((n) => n + 1);
+  });
+  // Subscribe first, then hydrate once. A late snapshot must not undo an event.
+  void subscription
+    .catch(() => {})
+    .then(async () => {
+      if (disposed || phoneSnapshot !== undefined) return;
+      const initial = await api<PhoneState>("phone", { action: "status" });
+      if (!disposed && phoneSnapshot === undefined && initial)
+        updatePhoneBadge(initial);
+    })
+    .catch(() => {});
+  onCleanup(() => {
+    disposed = true;
+    void subscription.then((unlisten) => unlisten()).catch(() => {});
+  });
+}
 const Settings = lazy(() =>
   import("./Settings").then((m) => ({ default: m.Settings })),
 );
@@ -155,32 +201,37 @@ function Notice() {
 }
 function Titlebar() {
   const [menu, setMenu] = createSignal("");
-  onMount(() =>
-    window.addEventListener(
-      "keydown",
-      (e) => {
-        if (menu() && e.key === "Escape") {
-          e.preventDefault();
-          setMenu("");
-        }
-      },
-      true,
-    ),
-  );
+  createEffect(() => {
+    if (!menu()) return;
+    const close = () => setMenu("");
+    watchMenu((el) => !!el.closest(".titlebar .menu:has(.popover)"), close);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        close();
+      }
+    };
+    window.addEventListener("keydown", escape, true);
+    onCleanup(() => window.removeEventListener("keydown", escape, true));
+  });
   const win =
     native && !mobile && platform.os !== "macos" ? getCurrentWindow() : null;
-  if (win && platform.os === "windows") {
-    let closing = false;
+  const trayOnClose = !!win && platform.os === "windows";
+  let closing = false;
+  function requestExit() {
+    if (closing || confirming()) return;
+    closing = true;
+    attempt(
+      quit().finally(() => {
+        closing = false;
+      }),
+    );
+  }
+  if (win && trayOnClose) {
     attempt(
       win.onCloseRequested((event) => {
         event.preventDefault();
-        if (closing || confirming()) return;
-        closing = true;
-        attempt(
-          quit().finally(() => {
-            closing = false;
-          }),
-        );
+        requestExit();
       }),
     );
   }
@@ -209,10 +260,13 @@ function Titlebar() {
       ["发送与快捷键", () => showSettings("general")],
       ["键盘快捷键", () => showSettings("keyboard")],
       ["外观", () => showSettings("appearance")],
-      ["检查更新", showUpdates],
-      ["关于 DH", () => setPopup("about")],
     ],
   };
+  if (platform.updates) options.帮助.push(["检查更新", showUpdates]);
+  options.帮助.push(
+    ["关于 DH", () => setPopup("about")],
+  );
+  if (trayOnClose) options.文件.push(["退出 DH", requestExit]);
   return (
     <Show
       when={!compactLayout()}
@@ -260,7 +314,10 @@ function Titlebar() {
         <For each={Object.keys(options)}>
           {(name) => (
             <div class="menu">
-              <button onClick={() => setMenu(menu() === name ? "" : name)}>
+              <button
+                aria-expanded={menu() === name}
+                onClick={() => setMenu(menu() === name ? "" : name)}
+              >
                 {tr(name)}
               </button>
               <Show when={menu() === name}>
@@ -299,7 +356,12 @@ function Titlebar() {
             >
               <Square size={13} />
             </button>
-            <button title={tr("关闭")} onClick={() => win?.close()}>
+            <button
+              title={tr(trayOnClose ? "最小化到系统托盘" : "关闭")}
+              onClick={() =>
+                trayOnClose ? attempt(api("hide_to_tray")) : win?.close()
+              }
+            >
               <X />
             </button>
           </div>
@@ -740,6 +802,35 @@ function Side() {
           </Show>
         </Show>
       </div>
+      <Show when={platform.os === "windows" && !mobile}>
+        <button
+          class="bottom-settings phone-entry"
+          aria-label={tr("手机控制")}
+          aria-describedby={phoneBadge() ? "phone-indicator" : undefined}
+          aria-haspopup="dialog"
+          aria-expanded={popup() === "phone"}
+          onClick={() => setPopup("phone")}
+        >
+          <Smartphone />
+          <span class="ellipsis">{tr("手机控制")}</span>
+          <Show when={phoneBadge()}>
+            <span
+              id="phone-indicator"
+              class="phone-badge"
+              data-state={phoneBadge()}
+              role="status"
+            >
+              {language() === "en"
+                ? phoneBadge() === "retry"
+                  ? "Retrying"
+                  : "Online"
+                : phoneBadge() === "retry"
+                  ? "重连中"
+                  : "已连接"}
+            </span>
+          </Show>
+        </button>
+      </Show>
       <button class="bottom-settings" onClick={() => showSettings("general")}>
         <Settings2 />
         {tr("设置")}
@@ -1065,29 +1156,19 @@ function Modal() {
           <WorkflowForm configure={() => attempt(showSettings("agents"))} />
         </Show>
         <Show when={popup() === "about"}>
-          <img class="about" src="/dh.svg" alt="DH" />
-          <h2>DH</h2>
-          <p>桌面编程智能体</p>
+          <div class="about">
+            <img src="/dh.svg" alt="" />
+            <div>
+              <h2>DH</h2>
+              <p>{tr("桌面编程智能体")}</p>
+            </div>
+          </div>
           <Updates />
-          <details>
-            <summary>开源声明</summary>
-            <p>
-              队列排序改编自 ZCode（Apache-2.0），模型表单规则来自 DeepSeek
-              Harness（MIT）。
-            </p>
-            <pre>{licenses.join("\n")}</pre>
-          </details>
         </Show>
       </section>
     </div>
   );
 }
-import mit from "./upstream/dsh/LICENSE?raw";
-import apache from "./upstream/zcode/LICENSE?raw";
-import notice from "./upstream/zcode/NOTICE.md?raw";
-import interLicense from "../node_modules/@fontsource-variable/inter/LICENSE?raw";
-import hljsLicense from "../node_modules/highlight.js/LICENSE?raw";
-const licenses = [mit, apache, notice, interLicense, hljsLicense];
 function App() {
   if (hasBrowser) trackBrowser();
   createEffect(() => {
@@ -1095,6 +1176,7 @@ function App() {
   });
   onMount(() => {
     attempt(init());
+    trackPhone();
     startUpdates();
     const viewport = window.visualViewport;
     if (!viewport) return;
@@ -1121,6 +1203,27 @@ function App() {
     if (popup() || settings()) hideSidebar();
     if (popup() !== "projects") requestedPanel = "";
   });
+  // Modal editors and confirmation dialogs own their own dismissal policy.
+  const menuScopes: Record<string, string> = {
+    more: ".composer > .popover, [data-composer-menu=more]",
+    permission: ".composer > .popover, [data-composer-menu=permission]",
+    roles: ".composer > .popover, [data-composer-menu=roles]",
+    models: ".composer > .popover, .toolbar .model",
+    "model-list": ".composer > .popover, .toolbar .model",
+    todos: ".todo-anchor, .todo-sheet",
+    session: ".session-actions",
+  };
+  createEffect(() => {
+    const name = popup();
+    const scope = menuScopes[name];
+    if (!scope) return;
+    watchMenu(
+      (el) => !!el.closest(scope),
+      () => {
+        if (popup() === name) setPopup("");
+      },
+    );
+  });
   useAppearance();
   const questionId = createMemo(() => live.requests[0]?.id);
   createEffect(() => {
@@ -1133,7 +1236,7 @@ function App() {
       e.isComposing ||
       confirming() ||
       e.defaultPrevented ||
-      document.querySelector("dialog:is(.profile-dialog,.table-dialog)[open]")
+      document.querySelector("dialog:is(.profile-dialog,.table-dialog,.phone-login)[open]")
     )
       return;
     if (e.key === "Escape") {
@@ -1241,17 +1344,30 @@ function App() {
               </Show>
               <Chat />
             </div>
-            <Show keyed when={drawer() && (pid() || drawer() === "browser" || drawer() === "artifact")}>
+            <Show
+              keyed
+              when={
+                drawer() &&
+                (pid() || drawer() === "browser" || drawer() === "artifact")
+              }
+            >
               {(_project) => <Workspace />}
             </Show>
           </main>
         </div>
       </Show>
+      <Show when={popup() === "phone"}>
+        <PhoneControl
+          revision={phoneRevision()}
+          onStatus={updatePhoneBadge}
+          onDismiss={() => setPopup("")}
+        />
+      </Show>
       <Show when={popup() === "projects"}>
         <ProjectPicker
           panel={requestedPanel}
           anchor={
-            compactLayout()
+            requestedPanel || compactLayout()
               ? undefined
               : document.querySelector<HTMLElement>(
                   ".project-bar button.ellipsis",

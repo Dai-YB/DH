@@ -169,7 +169,7 @@ fn workflow_input(command: &str) -> Result<Option<String>> {
             "/cancel" => return Ok(None),
             "/end" => {
                 if oversized || source.trim().is_empty() {
-                    println!("工作流为空或超过 256 KiB，未提交");
+                    println!("工作流为空或超过 16 MiB，未提交");
                     return Ok(None);
                 }
                 return Ok(Some(format!("{command} {source}")));
@@ -544,7 +544,7 @@ fn start() -> Result<()> {
                     println!("未找到该成员");
                 }
             }
-            "/crew" | "/todo" | "/board" => {
+            "/crew" | "/board" => {
                 let rows = crate::tasks::list(&core.conn(), &sid)?;
                 if rows.is_empty() {
                     println!("本轮暂无任务");

@@ -1,3 +1,4 @@
+import { watchMenu } from "./menuDismiss";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import {
   api,
@@ -70,7 +71,6 @@ const commands = [
   ["tell", "向本轮成员补充要求", "编号 补充内容"],
   ["cancel", "仅停止一个成员，保留独立任务", "子任务编号"],
   ["review", "准备只读审查，确认后再发送", "[审查要求]"],
-  ["todo", "查看本轮任务清单"],
   ["recover", "单独恢复中断、失败或未执行的子任务"],
   ["tasks", "查看后台任务"],
   ["stop", "停止当前运行任务"],
@@ -163,7 +163,6 @@ const groups: Record<string, readonly Name[]> = {
     "run",
     "check",
     "flows",
-    "todo",
     "tasks",
     "pause",
     "resume",
@@ -271,7 +270,7 @@ export function CommandHelp() {
             <button
               onClick={() => {
                 setPopup("");
-                input("/" + row[0] + (row[2] ? " " : ""));
+                input("/" + row[0] + (row[2] || draft() ? " " : "") + draft());
                 document.getElementById("prompt")?.focus();
               }}
             >
@@ -287,10 +286,43 @@ export function CommandHelp() {
     </>
   );
 }
-export function slashMenu() {
+export function slashMenu(
+  visible: () => string,
+  replace: (start: number, end: number, prefix: string) => boolean,
+) {
+  const [caret, move] = createSignal<number>();
+  const token = createMemo(() => {
+    if (edit()) return;
+    const value = visible(),
+      end = caret() ?? value.length;
+    if (
+      end < 1 ||
+      end > value.length ||
+      (end < value.length && !/\s/.test(value[end]))
+    )
+      return;
+    // Inspect only the word at the caret, never folded attachments, URLs or path separators.
+    const left = Math.max(0, end - 80);
+    const start = left + value.slice(left, end).lastIndexOf("/");
+    if (
+      start < left ||
+      end - start > 80 ||
+      (start && !/\s/.test(value[start - 1]))
+    )
+      return;
+    const word = value.slice(start + 1, end);
+    if (/\s/.test(word)) return;
+    return {
+      start,
+      end,
+      q: word.toLowerCase(),
+      inline: start > 0 || end < value.length || value !== draft(),
+    };
+  });
   const [hidden, hide] = createSignal(false),
     [cursor, select] = createSignal(0);
-  const reset = () => {
+  const reset = (at?: number) => {
+    move(at);
     hide(false);
     select(0);
   };
@@ -302,9 +334,9 @@ export function slashMenu() {
     })),
   );
   const items = createMemo(() => {
-    const value = draft();
-    if (edit() || value.length > 80 || !/^\/[^\s/]*$/.test(value)) return [];
-    const q = value.slice(1).toLowerCase();
+    const word = token();
+    if (!word) return [];
+    const { q } = word;
     return [
       ...ordered,
       ...skills(),
@@ -321,7 +353,7 @@ export function slashMenu() {
   const section = (name: string) => moduleOf(name);
   const open = () => !hidden() && !popup() && !!items().length;
   let executing = false;
-  async function execute(name: Name, arg = "") {
+  async function execute(name: Name, arg = "", retain = false) {
     if (executing || sending() || edit()) return;
     executing = true;
     try {
@@ -331,8 +363,9 @@ export function slashMenu() {
       const unchanged = () => source === sid() && draft() === original;
       const clear = () => {
         if (!unchanged()) return false;
-        input("");
+        if (!retain) input("");
         reset();
+        if (retain) hide(true);
         return true;
       };
       const def = available.find((row) => row[0] === name);
@@ -382,7 +415,7 @@ export function slashMenu() {
         case "model": {
           if (!arg || arg === "list") {
             if (clear()) {
-              setPopup("models");
+              setPopup("model-list");
             }
             return;
           }
@@ -503,8 +536,8 @@ export function slashMenu() {
           return;
         }
         case "crew":
-        case "todo":
-          if (!page.todos?.length) return notify("本轮暂无工具或子任务记录");
+          if (!page.todos?.some((t) => t.role))
+            return notify("本轮暂无协作成员");
           if (clear()) setPopup("todos");
           return;
         case "files":
@@ -554,7 +587,11 @@ export function slashMenu() {
               selected()?.model || "未选择模型",
               effortName[effort()],
               permissions[permission()],
-              cfg.delegates && autoDelegate() ? "按需调度" : "仅主模型",
+              cfg.delegates && autoDelegate()
+                ? cfg.prefs.smart_teams
+                  ? "按需调度"
+                  : "手动组队"
+                : "仅主模型",
               live.phase || (s?.paused ? "队列已暂停" : "空闲"),
               `待发 ${s?.pending || 0}`,
             ].join(" · "),
@@ -675,7 +712,42 @@ export function slashMenu() {
   }
   function pick(i: number, complete = false) {
     const item = items()[i];
-    if (!item) return;
+    const word = token();
+    if (!item || !word) return;
+    if (word.inline) {
+      const name = Object.hasOwn(aliases, item.name)
+        ? aliases[item.name]
+        : (item.name as Name);
+      // The agent and skill parsers expect a leading command. Keep the entire
+      // task and wait for an explicit send. Local UI actions keep the draft.
+      const task =
+        complete ||
+        item.skill ||
+        [
+          "team",
+          "swarm",
+          "plan",
+          "grill-me",
+          "review",
+          "workflow",
+          "run",
+          "check",
+          "web",
+          "ref",
+          "tell",
+          "cancel",
+          "open",
+        ].includes(name);
+      const prefix = task
+        ? name === "team"
+          ? "/team auto "
+          : "/" + item.name + " "
+        : "";
+      if (!replace(word.start, word.end, prefix)) return;
+      hide(true);
+      if (!task) attempt(execute(name, "", true));
+      return;
+    }
     if (item.skill || complete) {
       input("/" + item.name + (item.skill ? " " : ""));
       reset();
@@ -709,9 +781,11 @@ export function slashMenu() {
         .querySelector(".slash-menu .active")
         ?.scrollIntoView({ block: "nearest" });
     } else if (!e.repeat) {
-      if (e.key === "Enter" && draft() === "/" && !cursor())
-        attempt(execute("help"));
-      else pick(cursor(), e.key === "Tab");
+      const word = token();
+      if (e.key === "Enter" && word && !word.q && !cursor()) {
+        if (!word.inline || replace(word.start, word.end, ""))
+          attempt(execute("help", "", word.inline));
+      } else pick(cursor(), e.key === "Tab");
     }
     return true;
   }
@@ -720,6 +794,13 @@ export function slashMenu() {
       <Show when={open()}>
         <div
           class="popover slash-menu"
+          ref={(menu) =>
+            watchMenu(
+              (node) => node.id === "prompt" || menu.contains(node),
+              () => hide(true),
+              false,
+            )
+          }
           aria-label="快捷命令"
           onMouseDown={(e) => e.preventDefault()}
         >
@@ -748,5 +829,17 @@ export function slashMenu() {
       </Show>
     );
   }
-  return { Panel, reset, runExact, keydown, items, hide: () => hide(true) };
+  return {
+    Panel,
+    reset,
+    runExact,
+    keydown,
+    items,
+    hide: () => hide(true),
+    selection(box: HTMLTextAreaElement) {
+      if (box.selectionStart !== box.selectionEnd) return hide(true);
+      if (box.selectionStart !== (caret() ?? visible().length))
+        reset(box.selectionStart);
+    },
+  };
 }

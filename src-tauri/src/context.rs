@@ -188,7 +188,7 @@ impl History {
                 .push(json!({"role":"user","content":format!("{PREFIX}{summary}")}));
         }
         // Read oldest first so a bounded projection never silently skips unsummarized turns.
-        let mut stmt=db.prepare("SELECT id,kind,body FROM messages WHERE sid=? AND id>? AND kind IN ('user','assistant') ORDER BY id LIMIT 121")?;
+        let mut stmt=db.prepare("SELECT id,kind,CASE WHEN kind='user' AND activity IS NOT NULL AND json_valid(activity) THEN coalesce(json_extract(activity,'$.workflow_preview'),body) ELSE body END FROM messages WHERE sid=? AND id>? AND kind IN ('user','assistant') ORDER BY id LIMIT 121")?;
         let mut rows = stmt.query(params![sid, cutoff])?;
         let mut bytes = 0;
         while let Some(row) = rows.next()? {

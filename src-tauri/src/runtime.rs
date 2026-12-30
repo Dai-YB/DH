@@ -49,6 +49,7 @@ struct Active {
     text: String,
     phase: String,
     revision: u64,
+    frame: u64,
     published: usize,
     last: Instant,
     started: Instant,
@@ -79,6 +80,7 @@ impl Active {
             }
             .into(),
             revision: next_revision(),
+            frame: 0,
             published: 0,
             last: Instant::now(),
             started: Instant::now(),
@@ -107,7 +109,9 @@ impl Active {
             return None;
         }
         self.last = Instant::now();
-        let mut event = json!({"sid":sid,"revision":self.revision,"size":size});
+        // File and phase hints can advance even when neither text cursor moves.
+        self.frame += 1;
+        let mut event = json!({"sid":sid,"revision":self.revision,"size":size,"frame":self.frame});
         // The WebView snapshot is already bounded. Push rollover frames directly
         // so follow-up deltas don't race a second IPC round trip.
         if size - from <= PREVIEW {
@@ -116,9 +120,17 @@ impl Active {
             event["phase"] = json!(self.phase);
             if reset {
                 event["file"] = json!(self.file);
+                event["command"] = json!(self.command);
             }
-            if reset || summary_changed {
-                event["summary"] = json!(self.summary);
+            // The public summary can grow for hundreds of frames before the
+            // first answer byte. Give it an independent UTF-8 cursor: even a
+            // text-only event can then reveal a missed final summary chunk.
+            if !self.summary.is_empty() {
+                event["summarySize"] = json!(self.summary.len());
+                if summary_changed {
+                    event["summaryFrom"] = json!(self.published_summary);
+                    event["summaryPart"] = json!(&self.summary[self.published_summary..]);
+                }
             }
             if reset {
                 event["elapsed"] = json!(self.started.elapsed().as_millis() as u64);
@@ -141,6 +153,8 @@ pub struct Core {
     pub db: Mutex<Connection>,
     pub http: reqwest::Client,
     pub data: PathBuf,
+    #[cfg(windows)]
+    pub traces: Arc<crate::traces::Store>,
     pub app: Option<tauri::AppHandle>,
     #[cfg(desktop)]
     pub projects_gate: tokio::sync::RwLock<()>,
@@ -164,6 +178,7 @@ impl Core {
     pub fn new(app: Option<tauri::AppHandle>, data: PathBuf) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&data)?;
         let db = store::open(&data.join("dh.sqlite"))?;
+        crate::sidebar::watch(&db)?;
         #[cfg(mobile)]
         let db = {
             let mut db = db;
@@ -186,6 +201,8 @@ impl Core {
             updater: Default::default(),
             #[cfg(windows)]
             exiting: Default::default(),
+            #[cfg(windows)]
+            traces: Arc::new(crate::traces::Store::new(&data)),
             data,
             http,
             db: Mutex::new(db),
@@ -261,10 +278,13 @@ impl Core {
         json!({
             "running": a.filter(|a| !a.manual_compaction).map(|a| &a.job_id),
             "text": a.map(|a| &a.text),
+            "size": a.map_or(0, |a| a.text.len()),
+            "frame": a.map_or(0, |a| a.frame),
             "phase": a.map(|a| &a.phase),
             "command":a.and_then(|a|a.command.as_ref()),
             "elapsed": a.map(|a| a.started.elapsed().as_millis() as u64),
             "summary": a.map(|a| &a.summary),
+            "summarySize": a.map_or(0, |a| a.summary.len()),
             "file":a.and_then(|a|a.file.as_ref()),
             // An idle snapshot fences off any delayed events from the previous turn.
             "revision": a.map_or_else(next_revision, |a| a.revision),
@@ -427,8 +447,14 @@ impl Core {
         } else {
             0
         };
+        if self.console.get().is_some() {
+            // The CLI reads the final public summary from persisted activity,
+            // not from every token notification.
+            return json!({"revision":a.revision,"phase":a.phase,"part":&a.text[from..]});
+        }
         json!({
             "revision":a.revision, "phase":a.phase, "summary":a.summary,"file":a.file,
+            "summarySize":a.summary.len(),"command":a.command,"frame":a.frame,
             "part":&a.text[from..], "size":a.text.len(), "from":from,
             "elapsed":a.started.elapsed().as_millis() as u64,
             "running":(!a.manual_compaction).then_some(&a.job_id)
@@ -606,6 +632,10 @@ impl Core {
         drop(active);
         #[cfg(desktop)]
         cleanup.finish(&self.data);
+        #[cfg(windows)]
+        for sid in ids.iter().filter_map(Value::as_str) {
+            self.traces.forget(sid);
+        }
         Ok(())
     }
     pub fn manage_session(&self, sid: &str, op: &str) -> Result<()> {
@@ -635,34 +665,31 @@ impl Core {
         };
         ensure!(changed == 1, "聊天不存在或已删除");
         #[cfg(desktop)]
-        if op == "delete" && cleanup.exclude_shared(&db).is_ok() {
+        if op == "delete" {
+            let clean = cleanup.exclude_shared(&db).is_ok();
             drop(db);
             drop(active);
-            cleanup.finish(&self.data);
+            if clean {
+                cleanup.finish(&self.data);
+            }
+            #[cfg(windows)]
+            self.traces.forget(sid);
         }
         Ok(())
     }
     pub fn index(&self) -> Result<Value> {
-        let mut index = store::index(&self.conn())?;
-        // Manual compression has no queue record, but must still be visible and cancellable.
-        let active: HashMap<_, _> = self
+        self.sidebar(&Value::Null)
+    }
+    pub fn sidebar(&self, previous: &Value) -> Result<Value> {
+        // Never hold the active-task mutex during SQLite reads.
+        let active = self
             .active
             .lock()
             .unwrap()
             .iter()
             .map(|(sid, a)| (sid.clone(), (a.job_id.clone(), a.phase.clone())))
             .collect();
-        if active.is_empty() {
-            return Ok(index);
-        }
-        for s in index["sessions"].as_array_mut().context("会话索引无效")? {
-            if let Some((job, phase)) = active.get(field(s, "id")?) {
-                s["running"] = json!(true);
-                s["job"] = json!(job);
-                s["phase"] = json!(phase);
-            }
-        }
-        Ok(index)
+        crate::sidebar::refresh(&self.conn(), &active, previous)
     }
     pub fn stop(&self, sid: &str, job: &str) -> Result<()> {
         let active = self.active.lock().unwrap();
@@ -755,6 +782,10 @@ impl Core {
                 r
             };
             core.update(&sid);
+            #[cfg(windows)]
+            if saved.is_ok() {
+                core.traces.refresh(sid.clone());
+            }
             if saved.is_ok() && !cancel.is_cancelled() {
                 core.emit("task-completed", json!({"sid":sid,"ok":kind=="assistant"}));
             }
@@ -858,6 +889,8 @@ impl Core {
             .filter(|_| job.resume.is_none())
         {
             let steps = tasks::parse(raw, &cfg, &job.model)?;
+            // Children only need their assignment. Avoid cloning the entire DAG for every step.
+            job.body = "/workflow ".into();
             return Ok((
                 "工作流".into(),
                 self.workflow(job, &cfg, &steps, false).await?,
@@ -866,15 +899,31 @@ impl Core {
         if job.role.is_empty() && job.resume.is_none() {
             use crate::crew::{self, Intent};
             let project = !job.project.id.is_empty() && !job.project.id.starts_with("folder:");
-            match crew::intent(&job.body, cfg.prefs.smart_teams, project)? {
+            let automatic = cfg.delegates && job.auto_delegate && cfg.prefs.smart_teams;
+            let intent = if delivery::intent(&job.body) == delivery::Intent::Inline {
+                Intent::Solo
+            } else {
+                crew::intent(&job.body, automatic, project)?
+            };
+            match intent {
                 Intent::Solo => job.auto_delegate = false,
                 Intent::Team {
                     count,
                     goal,
-                    assignments,
+                    mut assignments,
+                    automatic,
                 } if cfg.delegates && job.auto_delegate => {
+                    if automatic && job.permission == "read" {
+                        for member in &mut assignments {
+                            if member.role == "coder" {
+                                member.role = "explore".into();
+                                member.prompt.push_str(" 当前仅可只读分析并提出建议。");
+                            }
+                        }
+                    }
                     self.progress(&job.sid, Some("正在分配协作任务"), "");
-                    let integrated = assignments.is_empty()
+                    let integrated = automatic
+                        || assignments.is_empty()
                         || assignments.last().is_some_and(|s| s.role == "summary");
                     let steps = crew::plan(self, job, &cfg, count, goal, assignments).await?;
                     let label = format!("协作 · {} 名成员", steps.len());
@@ -1015,7 +1064,11 @@ impl Core {
             self.note(
                 &local,
                 &format!("启动 {label}"),
-                &format!("{prefix}{prompt}"),
+                &if job.body.starts_with("/workflow ") || job.resume.is_some() {
+                    format!("{prefix}{}", short(prompt, 600))
+                } else {
+                    format!("{prefix}{prompt}")
+                },
             )?;
             let output = self
                 .agent(&local, cfg, m, role, History::child(prompt), Some(idx))
@@ -1187,9 +1240,13 @@ impl Core {
     ) -> Result<(provider::Reply, u64)> {
         let mut retry = 0;
         loop {
-            if !phase.is_empty() {
+            if retry > 0 && !phase.is_empty() {
+                self.progress(sid, Some(&format!("正在重连 · {retry}/{retries}")), "");
+            } else if !phase.is_empty() {
                 self.progress(sid, Some(phase), "");
             }
+            #[cfg(windows)]
+            let metrics;
             let result = {
                 let _slots = self.request_slots(m).await?;
                 let record_request = |repeated: bool| {
@@ -1240,6 +1297,12 @@ impl Core {
                         }
                     })
                     .await;
+                #[cfg(windows)]
+                {
+                    metrics = json!({"ok":result.is_ok(),"retry":retry,"elapsed_ms":start.elapsed().as_millis(),
+                        "first_text_ms":latency.map(|t|t.as_millis()),"streamed":result.as_ref().ok().map(|r|r.streamed),
+                        "tokens":result.as_ref().ok().and_then(|r|r.usage.tokens()),"tools":result.as_ref().ok().map(|r|r.calls.len())});
+                }
                 result.map(|reply| {
                     let elapsed = start.elapsed();
                     // A statistics failure cannot invalidate or retry an already completed tool turn.
@@ -1257,6 +1320,8 @@ impl Core {
                     (reply, latency.unwrap_or(elapsed).as_millis() as u64)
                 })
             };
+            #[cfg(windows)]
+            self.traces.request(sid, metrics);
             let error = match result {
                 Ok(reply) => return Ok(reply),
                 Err(e) => e,
@@ -1264,8 +1329,12 @@ impl Core {
             let Some(delay) = provider::retry_delay(&error, retry) else {
                 return Err(error);
             };
-            // A gateway group owns its failover; replaying it could re-bill a full chain.
-            if m.magpie() || retry >= retries {
+            // A refused connection never reached Magpie. After connection, let the
+            // gateway own failover so a billed route chain is never replayed here.
+            let connect_failed = error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_connect);
+            if (m.magpie() && !connect_failed) || retry >= retries {
                 return if retry == 0 {
                     Err(error)
                 } else {
@@ -1274,7 +1343,15 @@ impl Core {
             }
             retry += 1;
             // Reset the revision before replaying a partial stream, without holding request permits.
-            let msg = format!("{:.1} 秒后重试 {retry}/{retries}", delay.as_secs_f32());
+            let status = if connect_failed {
+                "连接失败"
+            } else {
+                "请求中断"
+            };
+            let msg = format!(
+                "{status} · {:.1} 秒后重试 {retry}/{retries}",
+                delay.as_secs_f32()
+            );
             self.progress(sid, Some(&msg), "");
             tokio::time::sleep(delay).await;
             if phase.is_empty() {
@@ -1374,6 +1451,10 @@ impl Core {
         };
         let result = tokio::select! {biased; _=cancel.cancelled()=>Err(anyhow::anyhow!("已取消压缩")), r=run=>r};
         self.active.lock().unwrap().remove(sid);
+        #[cfg(windows)]
+        if result.is_ok() {
+            self.traces.refresh(sid.into());
+        }
         self.update(sid);
         self.kick(sid.into())?;
         result
@@ -1416,7 +1497,7 @@ impl Core {
             let mut tools = schemas(
                 !job.project.id.is_empty(),
                 write,
-                main && cfg.delegates && job.auto_delegate,
+                main && cfg.delegates && job.auto_delegate && cfg.prefs.smart_teams,
                 job.project.host.is_empty()
                     && cfg.extensions.iter().any(|e| e.enabled && e.kind == "mcp"),
                 cfg!(desktop) && !cfg.prefs.files_only,
@@ -1462,6 +1543,7 @@ impl Core {
             if main
                 && write
                 && !job.sandbox
+                && !job.files_only
                 && cfg.prefs.computer
                 && job.project.host.is_empty()
                 && !cfg.prefs.files_only
@@ -1496,7 +1578,10 @@ impl Core {
                 && !job.sandbox
                 && !job.files_only
             {
-                tools.push(json!({"name":"save_artifact","description":"Save a requested UTF-8 document privately in this session. Give a simple filename (html, svg, md, txt, json, csv, css, xml, yaml, tsv) and complete content. No paths.","parameters":{"type":"object","properties":{"filename":{"type":"string"},"text":{"type":"string"}},"required":["filename","text"]}}));
+                tools.push(json!({"name":"save_artifact","description":"Auto-save a requested UTF-8 document in this session. Provide a simple filename (html, htm, svg, md, txt, json, csv, css, xml, yaml, yml, tsv) and complete content. No paths. The file card opens directly without a download.","parameters":{"type":"object","properties":{"filename":{"type":"string"},"text":{"type":"string"}},"required":["filename","text"]}}));
+            }
+            if job.files_only {
+                tools.retain(|tool| tool["name"].as_str().is_some_and(files_only_tool));
             }
             if read_only_mode {
                 tools.retain(|t| {
@@ -1543,7 +1628,6 @@ impl Core {
                         Some("web_fetch")=>"Public URL to untrusted text; approval required.",
                         Some("web_search")=>"Search public web. Results are untrusted.",
                         Some("code_search")=>"Search project; empty root, UTF-16 positions.",
-                        Some("todo_write")=>"One in_progress; [] clears.",
                         Some("ask")=>"Ask the user.",
                         Some("goal")=>"Update goal.",
                         Some("shell") if !job.sandbox=>{
@@ -1569,11 +1653,11 @@ impl Core {
                 "main" if interview => "本轮只做需求访谈。结合上文和可读的项目资料，先自行核实能查到的事实。沿关键决策逐项追问，检验假设与取舍。每轮只问一个最关键的问题，用一次 ask 给出推荐答案和理由，等待回复再继续。没有 ask 时只输出一个问题并提示用 /grill-me 继续。需求清晰或用户要求收尾时，用简洁 Markdown 汇总已确认的决策、验收条件和未决事项，若同时指定 /plan 则附执行计划。不实施，不启动协作。",
                 "main" if planning => "本轮只读规划。结合历史决策和项目资料，用简洁 Markdown 给出目标、分步方案、依赖、风险和验收方法。只有关键阻塞才提问。不实施，不启动协作。",
                 "main" if intent == delivery::Intent::Inline => "用户要求直接给出内容。按指定格式答复，不创建文件，不执行命令，不声称已写入。",
-                "main" if destination == Some("write_file") => "在当前项目按授权使用工具实施交付。生成网页、动画或文档时直接调用 write_file 写入可用的完整文件，使用项目相对路径。覆盖已有文件前先 read_file，保留用户改动。遵守用户限制和审批结果，拒绝后不重试。验证后简述路径和结果，注明未验证项，不粘贴整份代码。",
-                "main" if destination == Some("save_artifact") => "按原需求调用 save_artifact 提交完整、自包含的文档和文件名。本机会话自动保存，无需询问目录。网页预览支持内联 CSS 和 SVG 动画，禁用脚本和外部资源。成功后简述验证结果，用 [文件名](文件名) 引用文件，不要粘贴整份代码。",
+                "main" if destination == Some("write_file") => "在当前项目按授权使用工具实施交付。生成网页、动画或文档时直接调用 write_file 写入可用的完整文件，使用项目相对路径。覆盖已有文件前先 read_file，保留用户改动。遵守用户限制和审批结果，拒绝后不重试。验证后用项目相对链接引用已写入的文件，不提示下载或另存。注明未验证项，不粘贴整份代码。",
+                "main" if destination == Some("save_artifact") => "按原需求调用 save_artifact 提交完整、自包含的文档和文件名。本机会话自动保存，无需询问目录。网页预览支持内联 CSS 和 SVG 动画，禁用脚本和外部资源。成功后用 [文件名](文件名) 引用已保存的本地文件，点击直接预览。不提示下载、另存或复制代码，不虚构 sandbox 路径。",
                 "main" if intent == delivery::Intent::File => "当前没有授权的文件写入工具。提供可用内容并说明未保存，不声称已创建或执行文件。",
                 "main" if !tools.is_empty() && m.limit.saturating_sub(m.output) <=8192 => "按授权使用工具实施并验证任务，简述结果。",
-                "main" if !tools.is_empty() => "按当前授权完成任务。涉及项目时先查文件和现状，使用工具实施并验证结果。复杂任务先简述计划，独立步骤可并行；关键决策缺失才提问。需交付文件时优先写成可用文件，核对后报告结果和未验证项，不重复粘贴整份代码。将已确认的产物、仓库、发布页和下载地址用有意义的 Markdown 链接逐项列出，文件用项目相对路径或会话文件名，网址用实际完整地址，不猜测链接。无权限时说明限制，不虚构操作。普通问题直接回答。用简洁 Markdown，代码标注语言。",
+                "main" if !tools.is_empty() => "按当前授权完成任务。涉及项目时先查文件和现状，使用工具实施并验证结果。复杂任务先简述计划，独立步骤可并行；关键决策缺失才提问。需交付文件时优先写成可用文件，核对后报告结果和未验证项，不重复粘贴整份代码。本机产出用 [文件名](项目相对路径或会话文件名) 引用，说明已保存，不要求下载或另存。只有真实远程资源使用网络链接。无权限时说明限制，不虚构操作。普通问题直接回答。用简洁 Markdown，代码标注语言。",
                 "research" => {
                     "资料调研：核实可用来源，标注出处、日期和未证实内容。未经允许不联网。"
                 }
@@ -1598,7 +1682,7 @@ impl Core {
                 language,
                 specialty,
                 if main && !tools.is_empty() && !read_only_mode && m.limit.saturating_sub(m.output)>8192 {
-                    "按用户当前消息的实际意图行动。命令或技能只指定方式，未给出任务时先确认目标；咨询用途只回答，禁止擅自执行。长任务在首次调用工具前简述将做什么，重要进展用简短正文告知用户。无需输出内部推理。"
+                    "按用户当前消息的实际意图行动。命令或技能只指定方式，未给出任务时先确认目标；咨询用途只回答，禁止擅自执行。长任务首次调用工具前用正文简述下一步。完成一组操作、有新发现、遇到阻塞或转入验证时，用一两句正文说明已确认的结果和接下来的操作，再调用下一组工具。不要重复开场白、播报每条命令或输出内部推理。"
                 } else {""},
                 job.instructions.trim(),
                 memory.as_str(),
@@ -1609,7 +1693,42 @@ impl Core {
             .collect::<Vec<_>>()
             .join("\n\n");
             let secret = provider::key(m)?;
-            let budget = Budget::new(m, cfg.prefs.threshold, &system, &tools);
+            let mut budget = Budget::new(m, cfg.prefs.threshold, &system, &tools);
+            let mut document = None;
+            if child_idx.is_some()
+                && (job.body.starts_with("/workflow ") || job.resume.is_some())
+                && history
+                    .messages
+                    .first()
+                    .and_then(|v| v["content"].as_str())
+                    .is_some_and(|s| s.chars().nth(600).is_some())
+            {
+                let Value::String(text) = history.messages[0]["content"].take() else {
+                    unreachable!()
+                };
+                let paged = context::text_tokens(&text) + 32 > budget.available
+                    || (text.len() > 1024 * 1024
+                        && context::check_size(&text, 10 * 1024 * 1024).is_err());
+                if paged {
+                    ensure!(
+                        m.tools,
+                        "步骤全文超过当前模型输入预算，请启用工具分段读取或切换大上下文模型"
+                    );
+                    tools.push(crate::flows::Document::schema());
+                    budget = Budget::new(m, cfg.prefs.threshold, &system, &tools);
+                }
+                let doc = crate::flows::Document::stage(&self.data, text, budget.available)
+                    .await
+                    .context("无法创建工作流私有 Markdown")?;
+                history.messages[0]["content"] = Value::String(if paged {
+                    let intro = doc.intro();
+                    document = Some(doc);
+                    intro
+                } else {
+                    doc.into_text()
+                });
+            }
+            let document = document.as_ref();
             let mut auto = cfg.prefs.auto_compact;
             let mut summaries = 0;
             let mut child_tool_error = false;
@@ -1865,8 +1984,7 @@ impl Core {
                     }
                     // Count each foreground operation once. Workflows own their step rows;
                     // the inner tools of a delegate stay in the activity log.
-                    let scheduled =
-                        |name: &str| !matches!(name, "workflow" | "todo_write" | "goal" | "ask");
+                    let scheduled = |name: &str| !matches!(name, "workflow" | "goal" | "ask");
                     let todo = if main && scheduled(name) {
                         if start >= registered {
                             let steps: Vec<_> = calls[start..]
@@ -1908,9 +2026,13 @@ impl Core {
                                             &format!("请求：{label}"),
                                         )?;
                                     }
-                                    let result = self
-                                        .tool(job, cfg, call, write, main, versions, slot)
-                                        .await;
+                                    let result = if call.name == "read_workflow" {
+                                        document
+                                            .context("当前步骤没有可读的 Markdown")?
+                                            .read(&call.arguments()?)
+                                    } else {
+                                        self.tool(job, cfg, call, write, main, versions, slot).await
+                                    };
                                     if let Some(idx) = child_idx {
                                         let summary = match &result {
                                             Ok(_) => "已完成".to_string(),
@@ -1964,7 +2086,6 @@ impl Core {
                                     | "list_files"
                                     | "code_search"
                                     | "git"
-                                    | "todo_write"
                                     | "goal"
                             )
                         {
@@ -1989,6 +2110,30 @@ impl Core {
                         #[cfg(desktop)]
                         if ok && name == "save_artifact" {
                             text = crate::artifacts::record(&mut activity, &text)?;
+                        }
+                        if ok && name == "team" {
+                            if let Ok(args) = calls[i].arguments() {
+                                let target = args["to"].as_u64().unwrap_or(0);
+                                let who = if target == 0 {
+                                    "全体成员".to_owned()
+                                } else {
+                                    format!("成员 #{target}")
+                                };
+                                activity["description"] = if args["message"]
+                                    .as_str()
+                                    .is_some_and(|s| !s.trim().is_empty())
+                                {
+                                    json!(format!(
+                                        "成员 #{} 已向{who} 发送消息",
+                                        child_idx.unwrap_or_default()
+                                    ))
+                                } else {
+                                    json!(format!(
+                                        "成员 #{} 已查看协作消息",
+                                        child_idx.unwrap_or_default()
+                                    ))
+                                };
+                            }
                         }
                         if let Some(cmd) = command {
                             activity["command"] = json!(cmd);
@@ -2028,10 +2173,13 @@ impl Core {
                                     if ok
                                         && matches!(name.as_str(), "write_file" | "edit_file")
                                         && main
-                                        && !job.project.id.starts_with("folder:")
                                         && activity["path"] == path
                                     {
-                                        activity["project"] = json!(job.project.id);
+                                        if job.project.id.starts_with("folder:") {
+                                            activity["storage"] = json!("folder");
+                                        } else {
+                                            activity["project"] = json!(job.project.id);
+                                        }
                                     }
                                 }
                             }
@@ -2114,9 +2262,13 @@ impl Core {
         versions: &tasks::ReadVersions,
         slot: Option<usize>,
     ) -> Result<String> {
+        let name = c.name.as_str();
+        ensure!(
+            !job.files_only || files_only_tool(name),
+            "仅限项目文件模式不允许此工具"
+        );
         let a = c.arguments()?;
         let p = &job.project;
-        let name = c.name.as_str();
         let path = || field(&a, "path");
         #[cfg(desktop)]
         if name == "save_artifact" {
@@ -2129,8 +2281,9 @@ impl Core {
                 "未获准生成文件"
             );
             return crate::artifacts::save(
-                &self.data,
+                self,
                 &job.sid,
+                &job.id,
                 field(&a, "filename")?,
                 field(&a, "text")?,
             )
@@ -2195,6 +2348,7 @@ impl Core {
             ensure!(
                 main && write
                     && !job.sandbox
+                    && !job.files_only
                     && cfg.prefs.computer
                     && p.host.is_empty()
                     && !cfg.prefs.files_only,
@@ -2243,16 +2397,12 @@ impl Core {
             });
         }
         #[cfg(desktop)]
-        let hooks = write
-            && !job.files_only
-            && !job.sandbox
-            && !matches!(name, "ask" | "goal" | "todo_write");
+        let hooks = write && !job.files_only && !job.sandbox && !matches!(name, "ask" | "goal");
         #[cfg(desktop)]
         if hooks {
             self.hook(job, cfg, "before", name).await?
         }
         let value = match name {
-            "todo_write" if main => tasks::write_plan(&self.conn(), job, &a)?,
             "ask" if main => {
                 let answer = self
                     .ask_user(
@@ -2302,10 +2452,14 @@ impl Core {
                 .await?;
                 crate::web::fetch(u.as_str()).await?.to_string()
             }
-            "web_search" if !job.sandbox && (main || job.step.is_some() && !job.files_only) => {
-                if !main {
-                    self.confirm(job, "调研成员申请联网搜索", field(&a, "query")?, false)
-                        .await?;
+            "web_search" if (main || job.step.is_some()) && !job.sandbox && !job.files_only => {
+                if !main || job.from_phone {
+                    let title = if main {
+                        "手机任务申请联网搜索"
+                    } else {
+                        "调研成员申请联网搜索"
+                    };
+                    self.confirm(job, title, field(&a, "query")?, false).await?;
                 }
                 ws::web_search(
                     &self.http,
@@ -2481,6 +2635,25 @@ impl Core {
 #[cfg(all(test, desktop))]
 use crate::artifacts::validate_document;
 use std::collections::BTreeMap;
+// File targets come from the job's selected project (including SSH), never
+// from a tool-supplied host. Collaboration inherits the same job restrictions.
+fn files_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_files"
+            | "read_file"
+            | "read_lines"
+            | "write_file"
+            | "edit_file"
+            | "code_search"
+            | "ask"
+            | "goal"
+            | "team"
+            | "delegate"
+            | "workflow"
+    )
+}
+
 fn schemas(
     project: bool,
     write: bool,
@@ -2542,11 +2715,6 @@ fn schemas(
             json!({"query":string,"limit":{"type":"integer","minimum":1,"maximum":8}}),
         );
         add(
-            "todo_write",
-            "Replace turn checklist. One in_progress at most; [] clears.",
-            json!({"items":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":160},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["title","status"]}}}),
-        );
-        add(
             "ask",
             "Wait for a necessary user decision.",
             json!({"question":string,"context":string}),
@@ -2560,12 +2728,72 @@ fn schemas(
     if delegate {
         add(
             "delegate",
-            "Delegate by deliverable in any field. State the profession, constraints and expected output in prompt. Adjacent independent calls run in parallel. Only coder/general inherit write access. No nesting.",
+            "Handle small fixes, docs and questions directly. Delegate distinct deliverables with constraints and output. Adjacent calls run in parallel. Use workflow for dependencies. Only coder/general may write. No nesting.",
             json!({"role":role,"prompt":string}),
         );
         add("workflow","1-12 steps. after: earlier zero-based dependencies ([] independent). Serialize overlapping edits. Only coder/general may write.",json!({"tasks":{"type":"array","items":{"type":"object","properties":{"role":role,"prompt":string,"after":{"type":"array","items":{"type":"integer"}}},"required":["role","prompt","after"]}}}));
     }
     list
+}
+
+#[test]
+fn public_summary_frames_transmit_each_utf8_byte_once_per_revision() {
+    let mut turn = Active::new("job".into(), CancellationToken::new(), false);
+    let mut received = String::new();
+    let mut transferred = 0;
+    for part in ["检查", "🌿", " mixed \n"].into_iter().cycle().take(750) {
+        turn.summary.push_str(part);
+        let frame = turn.preview_event("s", false).unwrap();
+        assert!(frame.get("summary").is_none());
+        assert_eq!(frame["summaryFrom"], received.len());
+        assert_eq!(frame["part"], "");
+        let suffix = frame["summaryPart"].as_str().unwrap();
+        transferred += suffix.len();
+        received.push_str(suffix);
+        assert_eq!(frame["summarySize"], received.len());
+    }
+    assert_eq!(received, turn.summary);
+    assert_eq!(transferred, turn.summary.len());
+    // Text and file hints must carry the watermark but not the summary.
+    turn.text.push_str("正文");
+    let first = turn.preview_event("s", true).unwrap();
+    assert_eq!(first["summarySize"], transferred);
+    assert!(first.get("summaryPart").is_none());
+    assert!(first.get("summary").is_none());
+    assert_eq!(first["size"], "正文".len());
+    let hint = turn.preview_event("s", true).unwrap();
+    assert_eq!(hint["size"], first["size"]);
+    assert_eq!(hint["frame"], first["frame"].as_u64().unwrap() + 1);
+}
+
+#[test]
+fn missed_summary_and_invalid_text_cursor_recover_from_one_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = Core::new(None, tmp.path().to_owned()).unwrap();
+    let mut turn = Active::new("job".into(), CancellationToken::new(), false);
+    let revision = turn.revision;
+    turn.summary = "第一段🌿".into();
+    turn.preview_event("s", false).unwrap();
+    turn.summary.push_str("第二段");
+    turn.text.push_str("中🌿");
+    let frame = turn.preview_event("s", false).unwrap();
+    assert_eq!(frame["summaryFrom"], "第一段🌿".len());
+    core.active.lock().unwrap().insert("s".into(), turn);
+    let snapshot = core.live("s");
+    let recovered = core.delta("s", revision, 1);
+    assert_eq!(recovered["from"], 0);
+    assert_eq!(recovered["part"], "中🌿");
+    assert_eq!(recovered["size"], snapshot["size"]);
+    assert_eq!(recovered["frame"], frame["frame"]);
+    assert_eq!(snapshot["frame"], frame["frame"]);
+    assert_eq!(recovered["summary"], "第一段🌿第二段");
+    assert_eq!(recovered["summarySize"], snapshot["summarySize"]);
+    assert_eq!(core.delta("s", revision, "中".len())["part"], "🌿");
+    core.progress("s", Some("等待模型"), "");
+    let reset = core.live("s");
+    assert_ne!(reset["revision"], revision);
+    assert_eq!(reset["summarySize"], 0);
+    assert_eq!(reset["size"], 0);
 }
 
 #[test]

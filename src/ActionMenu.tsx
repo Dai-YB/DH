@@ -2,6 +2,7 @@ import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Ellipsis } from "lucide-solid";
 import "./actionMenu.css";
+import { watchMenu } from "./menuDismiss";
 
 export function ActionMenu(props: {
   label: string;
@@ -37,6 +38,7 @@ export function ActionMenu(props: {
       panel
         .querySelector<HTMLButtonElement>("button:enabled")
         ?.focus({ preventScroll: true });
+      watchMenu((node) => panel.contains(node) || trigger.contains(node), () => setOpen(false));
       window.addEventListener("resize", close);
       onCleanup(() => window.removeEventListener("resize", close));
     });
@@ -66,13 +68,6 @@ export function ActionMenu(props: {
                   buttons.length
               ]?.focus();
             }
-          }}
-          onFocusOut={(e) => {
-            if (
-              e.relatedTarget instanceof Node &&
-              !panel.contains(e.relatedTarget)
-            )
-              setOpen(false);
           }}
           onClick={(e) => {
             if (e.target.closest("button")) setOpen(false);

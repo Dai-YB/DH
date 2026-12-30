@@ -63,7 +63,7 @@ import {
 } from "./browserState";
 import "./browser.css";
 
-export function Browser() {
+export function Browser(p: { resizing: boolean }) {
   let space!: HTMLDivElement, bar!: HTMLInputElement;
   const [value, setValue] = createSignal("");
   const [blank, setBlank] = createSignal(!currentTab());
@@ -83,6 +83,8 @@ export function Browser() {
   onCleanup(() => setBrowserOverlay(false));
   const selected = createMemo(() => (blank() ? undefined : currentTab()));
   const blocked = () =>
+    // A native WebView sits above HTML, including pointer-capturing overlays.
+    p.resizing ||
     popup() ||
     confirming() ||
     (compactLayout() && sidebar()) ||

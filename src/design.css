@@ -7,13 +7,19 @@
   font-display: swap;
 }
 :root {
+  /* The bundled HarmonyOS SC subsets omit Latin, so the native UI face
+     handles English and numbers alongside Chinese without extra downloads. */
+  --ui-font:
+    "HarmonyOS Sans SC", "SF Pro Text", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei",
+    "DH Sans", "Noto Sans CJK SC", system-ui, sans-serif;
   --control-radius: 11px;
   --card-radius: 16px;
   --dialog-radius: 21px;
   --floating-shadow: 0 2px 6px #00000008, 0 12px 32px #00000012;
   font-synthesis: none;
 }
-:root[data-theme="dark"] {
+:root[data-palette="dark"] {
   --floating-shadow: 0 6px 36px #0003;
 }
 body {
@@ -68,8 +74,9 @@ button,
 .modal h2,
 .flow-heading h2 {
   font-size: 1.28rem;
-  font-weight: 620;
-  letter-spacing: -0.022em;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
 }
 .settings-panel .config h1 {
   font-size: 1.6rem;
@@ -94,6 +101,7 @@ button.circle,
 }
 :is(input, select, textarea):not(
     #prompt,
+    .inline-edit > textarea,
     [type="checkbox"],
     [type="range"],
     [type="color"],
@@ -1146,13 +1154,6 @@ select {
 .archive-group .setting-row strong {
   font-weight: 450;
 }
-.folder-path {
-  font-size: 0.88rem;
-  max-width: 24cqw;
-  color: var(--muted);
-  direction: rtl;
-  text-align: left;
-}
 .connection-tabs {
   display: flex;
   gap: 3px;
@@ -1201,7 +1202,7 @@ select {
   max-width: min(44%, 330px);
 }
 .composer .popover.right:has(.model-panel) {
-  width: min(292px, calc(100% - 50px));
+  width: min(244px, calc(100% - 50px));
   padding: 5px;
   max-height: none;
   overflow: visible;
@@ -1211,7 +1212,7 @@ select {
     0 8px 24px #00000012;
 }
 .model-panel {
-  --menu-height: min(240px, max(72px, 49vh - 182px));
+  --menu-height: clamp(66px, calc(var(--visible-height, 100vh) * 0.48 - 106px), 228px);
   position: relative;
   text-align: left;
   color: var(--fg);
@@ -1282,31 +1283,6 @@ select {
   padding: 5px 5px 3px;
   border-top: 1px solid var(--line);
 }
-.model-panel .model-search {
-  height: 32px;
-  font-size: 0.88rem;
-  color: var(--muted);
-  white-space: nowrap;
-  border-radius: var(--control-radius);
-  padding: 0 7px;
-}
-.model-search > span {
-  color: var(--secondary);
-  margin-right: 9px;
-}
-.model-panel .model-search input[type="text"] {
-  flex: 1;
-  background: none;
-  border: none;
-  font-size: inherit;
-  padding: 4px 0;
-  color: var(--fg);
-}
-.model-panel .model-search button {
-  width: auto;
-  min-height: 0;
-  padding: 3px;
-}
 .model-panel .provider-options > button[aria-pressed="true"] {
   background: transparent;
 }
@@ -1315,8 +1291,12 @@ select {
   background: var(--active);
 }
 .model-panel .effort-control {
-  margin: 1px -5px -5px;
-  padding: 10px 13px 11px;
+  margin: 0 -5px -5px;
+  padding: 4px 10px 6px;
+}
+.model-panel .model-section + .effort-control {
+  margin-top: 2px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
 }
 .activity-line {

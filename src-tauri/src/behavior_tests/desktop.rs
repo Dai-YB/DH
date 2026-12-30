@@ -67,18 +67,37 @@ async fn saved_artifacts_are_versioned_and_read_only_through_the_owning_turn() {
             )
             .unwrap();
     }
-    for name in ["../a.html", "foo\\a.svg", "a.cmd", "a\u{202e}.html"] {
-        assert!(artifacts::save(data, "s", name, "test").await.is_err());
+    for name in [
+        "../a.html",
+        "foo\\a.svg",
+        "a.cmd",
+        "a\u{202e}.html",
+        "sandbox:/mnt/data/../escape.html",
+        "sandbox:/mnt/data/sub/escape.html",
+        "/tmp/a.html",
+    ] {
+        assert!(artifacts::save(&t.core, "s", "job", name, "test")
+            .await
+            .is_err());
     }
-    assert!(artifacts::save(data, "../s", "a.html", "x").await.is_err());
+    assert!(artifacts::save(&t.core, "../s", "job", "a.html", "x")
+        .await
+        .is_err());
+    let job = store::id();
     let mut messages = Vec::new();
-    for body in ["<h1>one</h1>", "<svg>two</svg>"] {
-        let receipt = artifacts::save(data, "s", "我的 页面.html", body)
+    for (suggested, body) in [
+        ("我的 页面.html", "<h1>one</h1>"),
+        ("sandbox:/mnt/data/我的 页面.html", "<svg>two</svg>"),
+    ] {
+        let receipt = artifacts::save(&t.core, "s", &job, suggested, body)
             .await
             .unwrap();
         let mut activity = json!({"name":"save_artifact","ok":true});
         let reply = artifacts::record(&mut activity, &receipt).unwrap();
         assert!(!reply.contains(activity["artifact"].as_str().unwrap()));
+        assert!(!reply.contains("/mnt/data/"));
+        assert!(reply.contains("已自动保存") && reply.contains("直接打开"));
+        assert_eq!(activity["path"], "我的 页面.html");
         let message = store::insert_record(
             &t.core.conn(),
             "s",
@@ -90,10 +109,28 @@ async fn saved_artifacts_are_versioned_and_read_only_through_the_owning_turn() {
         )
         .unwrap();
         let file = data
-            .join("artifacts")
+            .join(".dh/workspace/default")
             .join("s")
             .join(activity["artifact"].as_str().unwrap())
             .join("我的 页面.html");
+        let actual = handle(
+            t.core.clone(),
+            "output_location",
+            json!({"sid":"s","message":message,"path":"dh.sqlite"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(actual.as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&file).unwrap()
+        );
+        assert!(handle(
+            t.core.clone(),
+            "output_location",
+            json!({"sid":"other","message":message})
+        )
+        .await
+        .is_err());
         messages.push((message, body, file));
         assert!(handle(
             t.core.clone(),
@@ -111,6 +148,23 @@ async fn saved_artifacts_are_versioned_and_read_only_through_the_owning_turn() {
         .unwrap();
         assert_eq!(content, body);
     }
+    // Existing output receipts must never be silently retargeted to the new
+    // workspace, even for the exact same session, job and file name.
+    let old = data.join("outputs/s").join(&job).join("我的 页面.html");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "previous version").unwrap();
+    let legacy = store::insert_record(
+        &t.core.conn(), "s", "job", "tool", "save_artifact", "saved",
+        Some(json!({"name":"save_artifact","ok":true,"storage":"output","artifact":job,"owner":"s","path":"我的 页面.html"})),
+    ).unwrap();
+    assert_eq!(
+        artifacts::open(&t.core, "s", legacy, false).await.unwrap(),
+        "previous version"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&messages[0].2).unwrap(),
+        messages[0].1
+    );
     {
         let mut db = t.core.conn();
         let tx = db.transaction().unwrap();
@@ -143,8 +197,67 @@ async fn saved_artifacts_are_versioned_and_read_only_through_the_owning_turn() {
     std::fs::write(&unknown, "not generated").unwrap();
     std::fs::write(&messages[1].2, "edited outside DH").unwrap();
     t.core.delete_archived(&[json!("branched")], None).unwrap();
-    assert!(!messages[0].2.exists());
+    assert_ne!(messages[0].2, messages[1].2);
+    assert_eq!(
+        std::fs::read_to_string(&messages[0].2).unwrap(),
+        messages[0].1
+    );
     assert!(messages[1].2.exists() && unknown.exists());
+}
+
+#[tokio::test]
+async fn authorized_folder_receipts_resolve_only_until_revoked() {
+    let t = Fixture::new().await;
+    let root = std::fs::canonicalize(&t.core.data).unwrap();
+    std::fs::write(root.join("work.svg"), "<svg/>").unwrap();
+    let mut config = settings(&t.core.conn()).unwrap();
+    config.prefs.standalone_folder = root.to_str().unwrap().to_string();
+    t.core
+        .conn()
+        .execute(
+            "UPDATE config SET data=?",
+            [serde_json::to_string(&config).unwrap()],
+        )
+        .unwrap();
+    t.core
+        .conn()
+        .execute(
+            "INSERT INTO sessions(id,title,updated,file_root) VALUES ('s','files',1,?)",
+            [&config.prefs.standalone_folder],
+        )
+        .unwrap();
+    let message = store::insert_record(
+        &t.core.conn(),
+        "s",
+        "job",
+        "tool",
+        "write_file",
+        "diff",
+        Some(json!({"name":"write_file","ok":true,"storage":"folder","path":"work.svg"})),
+    )
+    .unwrap();
+    assert_eq!(
+        artifacts::open(&t.core, "s", message, false).await.unwrap(),
+        "<svg/>"
+    );
+    assert_eq!(
+        artifacts::location(&t.core, "s", message).await.unwrap(),
+        root.join("work.svg")
+    );
+    handle(t.core.clone(), "chat_folder", json!({"clear":true}))
+        .await
+        .unwrap();
+    assert!(settings(&t.core.conn())
+        .unwrap()
+        .prefs
+        .standalone_folder
+        .is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.join("work.svg")).unwrap(),
+        "<svg/>"
+    );
+    assert!(artifacts::open(&t.core, "s", message, false).await.is_err());
+    assert!(artifacts::location(&t.core, "s", message).await.is_err());
 }
 
 #[tokio::test]

@@ -1,3 +1,5 @@
+import { watchMenu } from "./menuDismiss";
+import { saveControl } from "./SettingRow";
 import { tr } from "./locale";
 import {
   createEffect,
@@ -53,9 +55,12 @@ export function ProjectPicker(p: { panel: string; anchor?: HTMLElement }) {
           .includes(term),
     );
   });
+  const launcher = p.panel ? document.activeElement : p.anchor;
   const close = () => {
+    if (busy()) return;
     setPopup("");
-    p.anchor?.focus({ preventScroll: true });
+    if (launcher instanceof HTMLElement && launcher.isConnected)
+      launcher.focus({ preventScroll: true });
   };
   const anchor = p.anchor;
   const position = () => {
@@ -75,15 +80,25 @@ export function ProjectPicker(p: { panel: string; anchor?: HTMLElement }) {
     menu.style.top = Math.max(10, Math.min(top, innerHeight - h - 10)) + "px";
   };
   onMount(() => {
-    const resize = new ResizeObserver(position);
-    resize.observe(menu);
-    position();
+    // Review and file navigation have no composer anchor. Keep the dialog
+    // stationary even when filtering changes the height of its results.
+    if (!p.panel) {
+      const resize = new ResizeObserver(position);
+      resize.observe(menu);
+      position();
+      window.addEventListener("resize", position);
+      onCleanup(() => {
+        resize.disconnect();
+        window.removeEventListener("resize", position);
+      });
+    }
     search.focus({ preventScroll: true });
-    window.addEventListener("resize", position);
-    onCleanup(() => {
-      resize.disconnect();
-      window.removeEventListener("resize", position);
-    });
+    watchMenu(
+      (node) => menu.contains(node),
+      () => {
+        if (!busy()) setPopup("");
+      },
+    );
   });
   async function add() {
     if (busy()) return;
@@ -100,11 +115,16 @@ export function ProjectPicker(p: { panel: string; anchor?: HTMLElement }) {
   }
   return (
     <>
-      <div class="project-scrim" onClick={close} />
+      <div
+        class="project-scrim"
+        classList={{ required: !!p.panel }}
+        onClick={close}
+      />
       <div
         ref={menu}
         class="project-picker"
         role="dialog"
+        aria-modal={p.panel ? "true" : undefined}
         aria-label={tr("选择项目")}
         onKeyDown={(e) => {
           if (e.isComposing) return;
@@ -134,6 +154,12 @@ export function ProjectPicker(p: { panel: string; anchor?: HTMLElement }) {
           ].focus();
         }}
       >
+        <Show when={p.panel}>
+          <div class="project-purpose row">
+            <strong>{tr("选择项目")}</strong>
+            <span>{tr(p.panel === "git" ? "代码审查" : "项目文件")}</span>
+          </div>
+        </Show>
         <label class="project-search">
           <Search />
           <input
@@ -189,6 +215,15 @@ export function ProjectPicker(p: { panel: string; anchor?: HTMLElement }) {
             </button>
           </Show>
         </div>
+        <Show when={p.panel}>
+          <button
+            class="project-cancel"
+            aria-label={tr("取消")}
+            onClick={close}
+          >
+            <X />
+          </button>
+        </Show>
       </div>
     </>
   );
@@ -207,7 +242,11 @@ export function RemoteSettings() {
           }
         >
           {(key) => (
-            <button aria-pressed={tab() === key} onClick={() => setTab(key)}>
+            <button
+              data-connection={key}
+              aria-pressed={tab() === key}
+              onClick={() => setTab(key)}
+            >
               {tr(
                 key === "host"
                   ? "控制此电脑"
@@ -220,42 +259,59 @@ export function RemoteSettings() {
         </For>
       </div>
       <Show when={tab() === "host"}>
+        <Show when={cfg.prefs.sandbox || cfg.prefs.files_only}>
+          <p role="status">
+            {tr("工具权限当前禁止网页和窗口操作。下方开关仅保存偏好。")}
+          </p>
+        </Show>
         <div class="setting-row">
           <div>
-            <strong>允许智能体请求操作内置网页</strong>
+            <strong>{tr("允许智能体请求操作内置网页")}</strong>
             <p>
-              仅当前会话的主任务，可申请读取正文、点击、填写普通文本或滚动。每次都需确认。截图留在本机，不发送给模型。
+              {tr(
+                "仅本机非只读主任务可申请操作当前会话的网页。每次都需确认，读取的正文会发送给模型。",
+              )}
             </p>
           </div>
           <input
-            aria-label="允许智能体请求操作内置网页"
+            aria-label={tr("允许智能体请求操作内置网页")}
             type="checkbox"
             role="switch"
             checked={cfg.prefs.browser}
             onChange={(e) =>
-              attempt(savePreferences({ browser: e.currentTarget.checked }))
+              saveControl(
+                e.currentTarget,
+                savePreferences({ browser: e.currentTarget.checked }),
+                () => cfg.prefs.browser,
+              )
             }
           />
         </div>
         <div class="setting-row">
           <div>
-            <strong>允许智能体请求操作窗口</strong>
+            <strong>{tr("允许智能体请求操作窗口")}</strong>
             <p>
-              仅限本机主任务。每次都要选择窗口并确认，可列出按钮和普通输入框名称、按名称点击、填写或滚动。不读取输入值。只读、仅文件和系统沙箱模式下不可用。
+              {tr(
+                "仅本机非只读主任务可申请。每次都需选择窗口并确认。可发送控件名称给模型、点击、填写或滚动，不读取输入值。",
+              )}
             </p>
           </div>
           <input
-            aria-label="允许智能体请求操作窗口"
+            aria-label={tr("允许智能体请求操作窗口")}
             type="checkbox"
             role="switch"
             checked={cfg.prefs.computer}
             onChange={(e) =>
-              attempt(savePreferences({ computer: e.currentTarget.checked }))
+              saveControl(
+                e.currentTarget,
+                savePreferences({ computer: e.currentTarget.checked }),
+                () => cfg.prefs.computer,
+              )
             }
           />
         </div>
       </Show>
-      <Show when={tab() !== "ssh"}>
+      <Show when={tab() === "host" || tab() === "connect"}>
         <h2 class="pref-heading">
           {tab() === "host" ? "允许其他设备连接" : "连接到远程桌面"}
         </h2>

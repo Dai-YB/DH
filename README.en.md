@@ -2,7 +2,7 @@
 <h1 align="center">DH</h1>
 <p align="center">A desktop coding agent that reads, edits and tests code in your workspace</p>
 <p align="center">
-  <a href="https://github.com/Dai-YB/DH/releases"><strong>Releases</strong></a> ·
+  <a href="https://github.com/Dai-YB/DH/releases/latest"><strong>Releases · v0.1.2</strong></a> ·
   <a href="docs/guide.en.md">Guide</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="README.md">简体中文</a>
@@ -14,7 +14,7 @@ Connect your own model provider, choose a project and give DH a task. Follow the
 
 ## Get started
 
-1. Get the Windows x64 installer or portable ZIP from [GitHub Releases](https://github.com/Dai-YB/DH/releases). Extract the entire ZIP before running `DH.exe`.
+1. Get the Windows x64 installer or portable ZIP from [GitHub Releases](https://github.com/Dai-YB/DH/releases/latest). Extract the entire ZIP before running `DH.exe`.
 2. Add a provider under **Settings → Models**, choose a model with tool support and test the connection.
 3. Select a project and grant access to its directory. Try “Find out why the toolbar overlaps in narrow windows, fix it and run the UI tests.”
 
@@ -25,8 +25,13 @@ Connect your own model provider, choose a project and give DH a task. Follow the
 ## From task to result
 
 - **Plan the work.** Use `/plan` to break down a task, `/grill-me` to clarify requirements or `/swarm` to divide independent work among agents.
-- **Follow a run.** Expand the activity log to inspect command output and file changes. Queue a follow-up and edit it while you wait.
-- **Inspect the result.** Open an HTML or SVG file alongside the conversation and switch between preview and source.
+- **Follow a run.** Read the reply as it streams, expand command output and edit queued messages while you wait.
+- **Inspect the result.** Files are saved locally. Open HTML or SVG beside the conversation and drag the divider to resize the preview.
+- **Share a full conversation.** Save Markdown locally or create a read-only link. DH encrypts the snapshot locally before uploading it to PrivateBin.net. Review the conversation first. Anyone with the link can read it for 24 hours.
+
+## Mobile access (experimental)
+
+Open **Phone control** in the sidebar and sign in through Agents Anywhere. Access covers all unarchived conversations on this computer. The cloud connection does not use end-to-end encryption. Keep sensitive projects off this connection. [Connection and access guide](docs/guide.en.md#mobile-access-on-windows)
 
 ## Development
 
@@ -34,6 +39,8 @@ DH is built with Rust, Tauri 2 and SolidJS. [Build and test on Windows](docs/gui
 
 The source is available for review. **Commercial use requires prior written permission.** See the [terms of use](LICENSE).
 
+DH uses HarmonyOS Sans fonts. [Third-party licenses and notices](public/THIRD-PARTY-NOTICES.txt)
+
 ## Acknowledgments
 
-Thank you to [ZCode](https://github.com/zai-org/ZCode) and [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) for inspiring the design and development of DH.
+Thank you to [ZCode](https://github.com/zai-org/ZCode), [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness), [Agents Anywhere](https://github.com/anywhere-labs/Agents-Anywhere) and [Orca Flow](https://github.com/Paul-Jeo/orca-flow) for inspiring the design and development of DH.

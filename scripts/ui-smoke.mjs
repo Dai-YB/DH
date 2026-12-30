@@ -113,6 +113,10 @@ function bridge() {
   window.finishTask = (sid) =>
     listeners.get("task-completed")({ payload: { sid, ok: true } });
   window.pushChunk = (d) => listeners.get("delta")({ payload: d });
+  window.phoneTransition = (next) => {
+    Object.assign(window.shared,next);
+    listeners.get("phone-status")({payload:next});
+  };
   window.requestClose = () => listeners.get("tauri://close-requested")({});
   let approval;
   window.askWindow = (id) => {
@@ -126,9 +130,39 @@ function bridge() {
     async invoke(command, { cmd, p, event, handler } = {}) {
       if (command === "plugin:event|listen")
         listeners.set(event, callbacks[handler]);
+      if (
+        command === "plugin:window|minimize" ||
+        command === "plugin:window|close"
+      )
+        window.calls.push({ cmd: command, p: {} });
       if (command !== "dh") return 1;
       p = JSON.parse(JSON.stringify(p));
       window.calls.push({ cmd, p });
+      if (cmd === "storage_paths") return {rollout:"C:\\DH\\rollout",log:"C:\\DH\\log",cache:"C:\\DH\\cache",today:"C:\\DH\\log\\dh-2026-12-30.jsonl"};
+      if (cmd === "trace_export") return {path:"C:\\DH\\rollout\\session-"+p.sid+".jsonl",rows:2,clipped:false};
+      if (cmd === "trace_reference") return {text:'{"kind":"progress","body":"已检查目录"}\n{"kind":"tool","activity":{"name":"read_file"}}\n',clipped:true};
+      if (cmd === "trace_clear_cache") return {removed:1};
+      if (cmd === "phone") {
+        if (p.action === "open_login" || p.action === "open_workspace") {
+          if (window.phoneOpenFails)
+            throw Error("https://example.invalid/?token=private-browser-error");
+          return null;
+        }
+        if (p.action === "start")
+          window.shared = {
+            ...p,
+            active: true,
+            url: "https://v3.agents-anywhere.com/authorize?code=TEST",
+            code: "TEST",
+            seconds: 600,
+          };
+        if (p.action === "approve")
+          Object.assign(window.shared, { approved: true, paired: true, remembered:window.shared.remember });
+        if (p.action === "share_outputs" && window.shared.account === p.account)
+          window.shared.outputs = p.enabled;
+        if (p.action === "stop") window.shared = null;
+        return structuredClone(window.shared || { active: false });
+      }
       if (window.longHistory && ["one", "two"].includes(p.sid)) {
         const total = 20000;
         const fragment = (i) =>
@@ -202,8 +236,11 @@ function bridge() {
         case "taskbar_badge":
         case "attention":
           return null;
+        case "chat_folder":
+          return p.clear ? "" : "D:\\测试 文件夹";
         case "platform":
           return {
+            output_dir: "C:\\Users\\Alex\\.dh\\workspace\\default",
             os: "windows",
             shell: "PowerShell",
             version: "test",
@@ -265,6 +302,7 @@ function bridge() {
         case "preferences":
           Object.assign(config, p);
           return;
+        case "hide_to_tray":
         case "exit_app":
           return;
         case "probe":
@@ -400,41 +438,72 @@ function bridge() {
           };
         case "share_preview":
           return {
-            items: [
-              { kind: "user", body: "测试消息" },
-              { kind: "assistant", body: "仅分享回复 🌱" },
-            ],
-            before: null,
+            text: "## 我\n\n测试消息\n\n## 助手\n\n完整回复 🌱",
+            count: 2,
+            last: 424,
           };
+        case "share_publish":
+          return "ab12345678901234";
         case "share_save":
           return true;
         case "usage": {
           const today = "2026-12-25";
-          const models = Array.from({ length: 65 }, (_, i) => ({
-            day: new Date(Date.parse(today) - (64 - i) * 86400000)
-              .toISOString()
-              .slice(0, 10),
-            provider: "本地模拟",
-            model: "模型 A",
-            tokens: ((i * 149) % 401) * 12,
-            reported: 1,
-            requests: 1,
-          }));
-          models.push(
-            ...models
-              .slice(-30)
-              .map((m, i) => ({ ...m, model: "模型 B", tokens: i * 230 })),
+          const count = 52 * 7 + 5; // Friday
+          const a = Array.from(
+            { length: 65 },
+            (_, i) => ((i * 149) % 401) * 12,
           );
-          const days = models.slice(0, 65).map((m, i) => ({
-            ...m,
-            tokens:
-              m.tokens +
-              (models[i + 30]?.model === "模型 B" ? models[i + 30].tokens : 0),
+          const b = Array.from({ length: 30 }, (_, i) => i * 230);
+          const sum = (points) => points.reduce((n, v) => n + v, 0);
+          const chart = (range) => {
+            const models = [a, b]
+              .map((src, i) => {
+                const points = src.slice(-range);
+                return {
+                  provider: "本地模拟",
+                  model: i ? "模型 B" : "模型 A",
+                  points,
+                  total: sum(points),
+                  other: 0,
+                };
+              })
+              .sort((x, y) => y.total - x.total);
+            return {
+              models,
+              chart_peak: Math.max(...models.flatMap((m) => m.points)),
+              chart_total: sum(models.map((m) => m.total)),
+            };
+          };
+          const days = a.map((v, i) => ({
+            index: count - 65 + i,
+            tokens: v + (b[i - 35] || 0),
+            reported: i >= 35 ? 2 : 1,
+            requests: i >= 35 ? 2 : 1,
           }));
+          const activity = days.map((d) => d.tokens);
+          const weekly = Array(53).fill(0);
+          for (const d of days) weekly[Math.floor(d.index / 7)] += d.tokens;
+          let cumulative = 0;
           return {
             today,
-            models,
             days,
+            count,
+            weeks: weekly.map((value) => [value, (cumulative += value)]),
+            peaks: [
+              Math.max(...activity),
+              Math.max(...weekly),
+              sum(activity),
+            ],
+            totals: {
+              tokens: sum(activity),
+              peak: Math.max(...activity),
+              reported: 95,
+              requests: 95,
+              streak: 65,
+              longest_streak: 65,
+            },
+            ...chart(30),
+            recent: chart(7),
             longest: 35721000,
             cache: { hits: 700, input: 1000, reports: 2 },
           };
@@ -442,9 +511,68 @@ function bridge() {
         case "artifact_read":
           if (p.message === 3) return "本地文本";
           return '<!doctype html><meta http-equiv="refresh" content="0;url=https://invalid.example/redirect"><style>h1{color:navy}</style><h1>会话作品</h1><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="6"><animate attributeName="cx" from="4" to="16" dur="2s" repeatCount="indefinite"/><animate attributeName="href" to="https://invalid.example/blocked"/></circle></svg><script>parent.alert(1)</script><img src="https://invalid.example/blocked"><a href="https://invalid.example/">站点</a>';
+        case "output_location":
+          if (p.action === "image")
+            return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+          return "C:\\Users\\Alex\\.dh\\workspace\\default\\会话\\任务\\我的 页面.html";
         case "artifact_export":
           return false;
         case "page":
+          if (window.testTimeline && p.sid === "two")
+            return {
+              more: false,
+              queue: [],
+              items: [
+                { id: 1, kind: "user", body: "检查构建结果" },
+                {
+                  id: 2,
+                  kind: "progress",
+                  job: "job",
+                  body: "我会先查项目配置，再验证修改。",
+                },
+                ...["成员 #1", "成员 #2"].map((name, i) => ({
+                  id: 3 + i,
+                  kind: "tool",
+                  job: "job",
+                  label: "协作消息",
+                  body: "核对构建配置",
+                  activity: {
+                    name: "member_brief",
+                    ok: true,
+                    description: "已向" + name + " 发送消息",
+                  },
+                })),
+                ...["git status -sb", "npm run build", "npm test"].map(
+                  (command, i) => ({
+                    id: 5 + i,
+                    kind: "tool",
+                    job: "job",
+                    label: "shell",
+                    body: "检查通过",
+                    activity: { name: "shell", command, ok: true },
+                  }),
+                ),
+                {
+                  id: 8,
+                  kind: "progress",
+                  job: "job",
+                  body: "构建和测试通过了。我再核对一下改动范围。",
+                },
+                {
+                  id: 9,
+                  kind: "tool",
+                  job: "job",
+                  body: "diff",
+                  activity: {
+                    name: "edit_file",
+                    path: "src/diagram.svg",
+                    ok: true,
+                    added: 2,
+                    removed: 1,
+                  },
+                },
+              ],
+            };
           if (window.testArtifacts && p.sid === "two")
             return {
               more: false,
@@ -459,9 +587,10 @@ function bridge() {
                   time: 2,
                   body: "已核对",
                   activity: {
-                    name: "save_artifact",
+                    name: i === 0 ? "save_artifact" : "write_file",
+                    storage: i === 0 ? "output" : "folder",
                     ok: true,
-                    artifact: "v" + i,
+                    artifact: i === 0 ? "v0" : undefined,
                     owner: "two",
                     path,
                     bytes: 256,
@@ -472,9 +601,21 @@ function bridge() {
                   job: "file",
                   kind: "assistant",
                   time: 3,
-                  body: "已生成 [页面](我的 页面.html)，附说明.txt。",
+                  body: "已生成 [点击查看或下载 HTML 动画](sandbox:/mnt/data/我的%20页面.html?download=1)，附说明.txt。",
                 },
               ],
+            };
+          if (window.failedRequest && p.sid === "one")
+            return {
+              items: [
+                { id: 1, kind: "user", job: "http", body: "给我画一个鹈鹕骑自行车，要动态 SVG，输出为 HTML" },
+                ...(window.failedRequest === "tool"
+                  ? [{ id: 2, kind: "tool", job: "http", body: "ok", activity: { name: "shell", ok: true } }]
+                  : []),
+                { id: 3, kind: "error", job: "http", body: window.failureReason || "模型请求未完成: HTTP 403 · POST /v1/responses：Magpie 或上游拒绝了请求，请检查网关访问范围、模型或路由组授权以及 Magpie 请求记录", activity: { requests: 1 } },
+              ],
+              more: false,
+              queue: [],
             };
           if (window.resuming && p.sid === "one" && p.last != null)
             return { unchanged: true, todos: [], queue: [] };
@@ -1031,7 +1172,7 @@ try {
     "- [x] 完成项目结构分析",
     "- [ ] 复核桌面应用界面",
     "",
-    "[目录](D:/临时项目/) · [越界](../data.txt) · [其他项目](D:/外部/notes.md) · [下载 ZIP](release/demo.zip)",
+    "[目录](D:/临时项目/) · [越界](../data.txt) · [其他项目](D:/外部/notes.md) · [下载 ZIP](release/demo.zip) · [查看截图](资料/测试 图.png) · [DH.exe](release/DH.exe)",
   ].join("\n");
   await page.evaluate((text) => (window.projectReply = text), sample);
   await row("第一条").click();
@@ -1042,7 +1183,7 @@ try {
   await projectLink.waitFor();
   const md = page.locator("article.assistant .markdown").last();
   await md.locator(".hljs-keyword").first().waitFor();
-  assert.equal(await md.locator(".project-source").count(), 6);
+  assert.equal(await md.locator(".project-source").count(), 8);
   assert.equal(await md.locator(".web-source").innerText(), "GitHub");
   assert.equal(
     await md.getByText("越界", { exact: true }).getAttribute("role"),
@@ -1055,6 +1196,38 @@ try {
   );
   assert.equal(await page.locator(".project-bar > button.ellipsis").count(), 0);
   await snapshot("reference-links");
+  const projectExe = md.locator('[data-path="release/DH.exe"]');
+  assert.equal(await projectExe.getAttribute("data-icon"), "file");
+  await projectExe.click({ button: "right" });
+  const fileMenu = page.locator(".file-menu");
+  await fileMenu.waitFor();
+  assert.equal(await fileMenu.getByText("复制文件内容").count(), 0);
+  await fileMenu.getByText("在文件夹中显示").click();
+  assert.deepEqual((await calls("output_location")).at(-1), {
+    project: "p",
+    path: "release/DH.exe",
+    action: "reveal",
+  });
+  await md.locator('[data-icon="image"]').click();
+  await page.waitForFunction(
+    () => document.querySelector(".artifact-image")?.naturalWidth === 1,
+  );
+  assert.deepEqual((await calls("output_location")).at(-1), {
+    project: "p",
+    path: "资料/测试 图.png",
+    action: "image",
+  });
+  await click("放大预览");
+  await click("还原预览");
+  await click("更多打开方式");
+  await fileMenu.waitFor();
+  await escape();
+  await click("关闭预览 测试 图.png");
+  assert.equal(await page.locator(".artifact-image").count(), 0);
+  console.log("PASS: preview tab, expand, restore, file menu and close");
+  console.log(
+    "PASS: project image preview, scoped EXE reveal without execution",
+  );
   await page.mouse.move(0, 0);
   await md.locator("table").hover();
   await click("复制表格", md);
@@ -1131,6 +1304,57 @@ try {
   );
   assert.equal(await setting("智能体仅限项目文件").count(), 0);
   await snapshot("general");
+  const outputSetting = page
+    .locator(".setting-row")
+    .filter({ hasText: "项目外聊天文件夹" });
+  await outputSetting
+    .getByText("C:\\Users\\Alex\\.dh\\workspace\\default")
+    .waitFor();
+  await click("更改", outputSetting);
+  await click("选择目录", page.locator("dialog[open]"));
+  await outputSetting.getByText("D:\\测试 文件夹").waitFor();
+  await click("恢复默认", outputSetting);
+  await click("恢复默认", page.locator("dialog[open]"));
+  await outputSetting
+    .getByText("C:\\Users\\Alex\\.dh\\workspace\\default")
+    .waitFor();
+  assert.deepEqual(await calls("chat_folder"), [
+    { clear: false },
+    { clear: true },
+  ]);
+  console.log("PASS: per-user workspace, change folder and restore default");
+  await click("返回应用");
+  await prompt.fill("请帮我排查");
+  await click("设置");
+  await page.locator(".storage-manage").click();
+  {
+  const panel = page.locator("#storage-panel");
+  await page.locator("#trace-source").selectOption("three");
+  assert.equal(await page.locator('#trace-source option[value="four"]').count(),0);
+  await click("生成并复制路径",panel);
+  await panel.locator(".storage-file code").waitFor();
+  assert.equal(await page.evaluate(()=>window.lastCopy),"C:\\DH\\rollout\\session-three.jsonl");
+  await click("复制路径 · 当日日志",panel);
+  await page.waitForFunction(()=>window.lastCopy.endsWith("dh-2026-12-30.jsonl"));
+  await click("清理缓存",panel);
+  await click("取消",page.locator("dialog[open]"));
+  assert.equal((await calls("trace_clear_cache")).length,0);
+  await click("清理缓存",panel);
+  await click("清理缓存",page.locator("dialog[open]"));
+  await waitCall("trace_clear_cache");
+  await click("预览轨迹",panel);
+  const excerpt=await panel.locator("pre").innerText();
+  assert.ok(excerpt.includes("已检查目录") && excerpt.startsWith("> "));
+  await panel.scrollIntoViewIfNeeded();
+  await snapshot("storage-traces");
+  await click("引用到输入框",panel);
+  await prompt.waitFor();
+  assert.equal(await prompt.inputValue(),"请帮我排查\n\n"+excerpt+"\n\n");
+  assert.equal((await calls("send")).length,0);
+  await prompt.fill("");
+  await click("设置");
+  }
+  console.log("PASS: selected session JSONL path, dated log, cache confirmation and quoted preview preserves draft without sending");
   await page.evaluate(() => localStorage.setItem("dh.viewMode", "terminal"));
   await click("返回应用");
   await page.locator("#prompt").waitFor();
@@ -1149,7 +1373,9 @@ try {
   await escape();
   await page.locator(".menu .popover").waitFor({ state: "detached" });
   await click("帮助", page.locator(".titlebar"));
+  assert.equal(await page.locator(".menu .popover").getByText("第三方许可").count(), 0);
   await click("关于 DH", page.locator(".menu .popover"));
+  assert.equal(await page.locator(".modal details").count(), 0);
   await page.evaluate(() => {
     window.update = {
       version: "0.2.0",
@@ -1854,8 +2080,16 @@ try {
     await page.locator("article.user .plain").innerText(),
     "测试消息",
   );
-  assert.equal(await page.locator(".timeline,.tool-result").count(), 0);
-  const worked = page.locator(".turn-activity.completed > summary");
+  assert.equal(
+    await page.locator(".thought-summary,.tool-entry,.tool-result").count(),
+    0,
+  );
+  const narration = page
+    .locator(".progress-note")
+    .filter({ hasText: "先检查聊天工具栏" });
+  await narration.waitFor();
+  assert.equal(await narration.count(), 1);
+  const worked = page.locator(".turn-activity.completed > .activity-toggle");
   assert.match(await worked.innerText(), /用时 1 分 10 秒/);
   assert.match(
     await worked.locator(".action-duration").getAttribute("title"),
@@ -1863,13 +2097,16 @@ try {
   );
   await snapshot("worked");
   await worked.click();
-  await page
-    .locator(".progress-note")
-    .filter({ hasText: "先检查聊天工具栏" })
-    .waitFor();
+  await narration.waitFor();
+  assert.equal(await narration.count(), 1);
+  await worked.click();
+  await page.locator(".thought-summary").first().waitFor({ state: "detached" });
+  assert.ok(await narration.isVisible());
+  await worked.click();
   assert.equal(await page.locator(".thought-summary").count(), 2);
   await page.locator(".tool-entry").first().waitFor();
   assert.equal(await page.locator(".tool-entry").count(), 3);
+  await page.locator(".thought-summary > summary").first().click();
   await page.locator(".thought-summary .markdown").first().waitFor();
   await snapshot("work-expanded");
   assert.equal(await page.locator(".trace-details,.request-trace").count(), 0);
@@ -1895,11 +2132,11 @@ try {
   await escape();
   assert.deepEqual(
     await page
-      .locator(".timeline, .tool-rows")
+      .locator(".timeline > .tool-entry, .timeline > .progress-note")
       .evaluateAll((nodes) =>
         nodes.map((n) => getComputedStyle(n).borderLeftWidth),
       ),
-    ["1px", "0px"],
+    ["0px", "1px", "1px", "1px"],
   );
   await page.locator(".cmd-preview").click();
   console.log(
@@ -1954,14 +2191,14 @@ try {
   await composer.fill("短句");
   assert.equal(
     await composer.evaluate((el) => getComputedStyle(el).fontSize),
-    "14px",
+    "15px",
   );
   assert.equal(
     await page
       .locator("article.user")
       .first()
       .evaluate((el) => getComputedStyle(el).fontSize),
-    "14px",
+    "15px",
   );
   assert.equal(
     await page
@@ -2189,23 +2426,24 @@ try {
     .getByText("测试消息", { exact: true })
     .waitFor();
   await click("分享对话");
-  await page.locator(".share-list button").first().click();
+  await page.locator(".share-preview").waitFor();
+  assert.equal(await page.locator(".share-preview").textContent(), "## 我\n\n测试消息\n\n## 助手\n\n完整回复 🌱");
+  assert.equal(await page.locator(".share-actions button").count(), 2);
   await snapshot("share");
-  await click("编辑副本");
-  assert.equal(
-    await page.getByLabel("分享副本").inputValue(),
-    `## 助手
-
-仅分享回复 🌱`,
-  );
-  await page.getByLabel("分享副本").fill("检查后的内容");
-  await click("复制分享内容");
-  await page.waitForFunction(() => window.lastCopy === "检查后的内容");
   await click("保存 Markdown");
-  assert.equal((await calls("share_save")).at(-1).text, "检查后的内容");
+  assert.deepEqual((await calls("share_save")).at(-1), {sid: "one", last: 424});
+  assert.equal((await calls("share_publish")).length, 0);
+  await click("分享链接");
+  await page.waitForFunction(() => window.lastCopy?.startsWith("https://privatebin.net/?ab12345678901234#"));
+  const published = (await calls("share_publish")).at(-1);
+  assert.deepEqual(Object.keys(published).sort(), ["ct", "iv", "salt"]);
+  assert.doesNotMatch(JSON.stringify(published), /完整回复|测试消息/);
+  assert.equal(await page.getByLabel("只读分享链接").inputValue(), await page.evaluate(() => window.lastCopy));
+  await click("复制链接");
+  assert.equal((await calls("share_publish")).length, 1);
   await escape();
   console.log(
-    "PASS: no nested editor outline, four-line expansion, turn jump, local share selection and export",
+    "PASS: no nested editor outline, four-line expansion, turn jump, full chat link and local export",
   );
   await page.locator("#prompt").fill("/tasks");
   await page.locator("#prompt").press("Enter");
@@ -2248,11 +2486,24 @@ try {
   await checkSearch(projectQuery);
   await snapshot("project-search-small");
   await page.emulateMedia({ colorScheme: "dark" });
-  await page.waitForFunction(
-    () =>
-      getComputedStyle(document.querySelector(".project-picker"))
-        .backgroundColor === "rgb(34, 35, 37)",
-  );
+  await page.waitForFunction(() => {
+    if (document.documentElement.dataset.palette !== "dark") return false;
+    const style = getComputedStyle(document.querySelector(".project-picker"));
+    // Canvas normalizes CSS color-mix and legacy rgb() to the same sRGB bytes.
+    const ctx = document.createElement("canvas").getContext("2d");
+    const color = (css) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      return ctx.getImageData(0, 0, 1, 1).data;
+    };
+    const [r, g, b, a] = color(style.backgroundColor);
+    return (
+      a === 255 &&
+      Math.max(r, g, b) < 65 &&
+      Math.min(...color(style.color)) > 160
+    );
+  });
   await checkSearch(projectQuery);
   await snapshot("project-search-dark");
   await page.emulateMedia({ colorScheme: "light" });
@@ -2289,7 +2540,11 @@ try {
   await setting("应用语言").selectOption("en");
   await button("Back to app").waitFor();
   await setting("App language").selectOption("zh");
-  await click("通知");
+  assert.equal(await button("通知").count(), 0);
+  await setting("搜索设置").fill("通知");
+  await click("常规", page.locator(".settings-side"));
+  await click("清空设置搜索");
+  await setting("任务完成提醒").waitFor();
   await setting("任务完成提醒").selectOption("always");
   await click("导入");
   await page.locator('.settings-panel input[type="file"]').setInputFiles({
@@ -2355,14 +2610,72 @@ try {
     "PASS: active delete, Escape, recent filters, project archives, restore, cancel",
   );
   await click("新聊天");
-  await page.locator(".project-bar button.ellipsis").click();
-  await page
-    .locator(".project-options button")
-    .filter({ hasText: "项目一" })
-    .click();
-  await page.locator(".project-bar").getByText("项目一").waitFor();
+  const requiredProject = page.locator('.project-picker[aria-modal="true"]');
+  const chooseFirstProject = () =>
+    requiredProject
+      .locator(".project-options button")
+      .filter({ hasText: "项目一" })
+      .click();
+  await title("Git");
+  await requiredProject.getByText("代码审查").waitFor();
+  const projectPosition = await requiredProject.boundingBox();
+  assert.ok(
+    Math.abs(
+      projectPosition.x + projectPosition.width / 2 - fullSize.width / 2,
+    ) < 2,
+  );
+  await projectQuery.fill("无匹配项目");
+  await requiredProject.getByText("未找到匹配项目").waitFor();
+  assert.equal((await requiredProject.boundingBox()).y, projectPosition.y);
+  await escape();
+  assert.equal(await page.locator(".work").count(), 0);
+  await title("项目文件");
+  await requiredProject.getByText("项目文件").waitFor();
+  await chooseFirstProject();
+  await setting("搜索代码").waitFor();
+  const divider = page.getByRole("separator", { name: "调整工作区宽度" });
+  const workWidth = () =>
+    page.locator(".work").evaluate((el) => el.offsetWidth);
+  const startDrag = async (dx) => {
+    const { x, y, width, height } = await divider.boundingBox();
+    const start = x + width / 2;
+    const middle = y + height / 2;
+    await page.mouse.move(start, middle);
+    await page.mouse.down();
+    await page.mouse.move(start + dx, middle, { steps: 4 });
+  };
+  const initialWidth = await workWidth();
+  await startDrag(-84);
+  await page.mouse.up();
+  assert.equal(await workWidth(), initialWidth + 84);
+  await click("关闭工作区面板");
+  await click("新聊天");
   await click("代码审查", page.locator(".side nav"));
+  await requiredProject.getByText("代码审查").waitFor();
+  await snapshot("workspace-project");
+  await chooseFirstProject();
+  await page.locator(".project-bar").getByText("项目一").waitFor();
   await waitCall("git");
+  assert.equal(await workWidth(), initialWidth + 84);
+  await divider.press("Home");
+  assert.equal(
+    await workWidth(),
+    Number(await divider.getAttribute("aria-valuemin")),
+  );
+  await divider.press("End");
+  assert.equal(
+    await workWidth(),
+    Number(await divider.getAttribute("aria-valuemax")),
+  );
+  await divider.dblclick();
+  assert.equal(await workWidth(), initialWidth);
+  await startDrag(55);
+  await escape();
+  await page.mouse.up();
+  assert.equal(await workWidth(), initialWidth);
+  console.log(
+    "PASS: stable project dialog resumes files/review, adjustable and restorable workspace",
+  );
   for (const name of ["工作区", "已暂存", "提交记录", "状态"])
     await click(name, page.locator(".work"));
   assert.deepEqual(
@@ -2391,7 +2704,17 @@ try {
   );
   await click("sample.txt");
   await page.locator("textarea.code").fill("unsaved");
-  await page.evaluate(() => window.requestClose());
+  await title("最小化");
+  assert.equal((await calls("hide_to_tray")).length, 0);
+  await title("最小化到系统托盘");
+  assert.equal((await calls("hide_to_tray")).length, 1);
+  assert.equal((await calls("exit_app")).length, 0);
+  assert.equal((await calls("plugin:window|minimize")).length, 1);
+  assert.equal((await calls("plugin:window|close")).length, 0);
+  assert.equal(await page.locator(".confirm-dialog").count(), 0);
+  assert.equal(await page.locator("textarea.code").inputValue(), "unsaved");
+  await click("文件", page.locator(".titlebar"));
+  await click("退出 DH");
   await click("取消");
   assert.equal((await calls("exit_app")).length, 0);
   assert.equal(await page.locator("textarea.code").inputValue(), "unsaved");
@@ -2420,19 +2743,30 @@ try {
   );
   await click("选择模型");
   const slider = page.getByRole("slider", { name: "思考强度" });
-  const searchModels = setting("搜索模型");
-  await searchModels.fill("model-b");
-  await checkSearch(searchModels);
-  assert.equal(await page.locator(".provider-options button").count(), 1);
+  assert.equal(
+    await page.locator(".provider-options,.model-search").count(),
+    0,
+  );
+  await snapshot("effort-compact");
+  await page.locator(".effort-current").click();
+  assert.equal(await page.locator(".provider-options button").count(), 2);
   await page
     .locator(".provider-options button")
     .filter({ hasText: "model-b" })
     .click();
-  await click("清空搜索");
+  assert.equal(await page.locator(".provider-options").count(), 0);
   await slider.focus();
   assert.equal(await slider.getAttribute("max"), "4");
   await slider.press("End");
   assert.equal(await slider.getAttribute("aria-valuetext"), "Max");
+  for (const name of ["model-a", "model-b"]) {
+    await page.locator(".effort-current").click();
+    await page
+      .locator(".provider-options button")
+      .filter({ hasText: name })
+      .click();
+    assert.equal(await slider.getAttribute("aria-valuetext"), "Max");
+  }
   await slider.press("ArrowLeft");
   assert.equal(await slider.getAttribute("aria-valuetext"), "极高");
   await slider.press("ArrowLeft");
@@ -2440,7 +2774,12 @@ try {
   await page.keyboard.press("Control+t");
   assert.equal(await slider.getAttribute("aria-valuetext"), "极高");
   await click("重置思考强度");
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem("dh.effort")),
+    null,
+  );
   assert.equal(await slider.getAttribute("aria-valuetext"), "中");
+  await page.locator(".effort-current").click();
   await click("选择供应商");
   await button("管理模型").waitFor();
   await snapshot("effort");
@@ -2461,7 +2800,7 @@ try {
   assert.equal(await slider.getAttribute("aria-valuetext"), "高");
   await page.locator(".effort-label").filter({ hasText: "高" }).waitFor();
   console.log(
-    "PASS: model search, provider flyout, nested Escape, Ctrl+T, slider arrows and pointer drag",
+    "PASS: model disclosure, provider flyout, nested Escape, Ctrl+T, slider arrows and pointer drag",
   );
   await page.locator(".chat-head").click({ position: { x: 4, y: 4 } });
   await page.locator(".model-panel").waitFor({ state: "detached" });
@@ -2520,7 +2859,19 @@ try {
   await page.locator(".workflow-row textarea").first().fill("检查");
   await click("添加步骤");
   await page.locator(".workflow-row textarea").last().fill("总结");
-  await page.locator(".workflow-row select").last().selectOption("0");
+  await click("并行");
+  assert.equal(await setting("步骤 2 依赖").inputValue(), "");
+  const assignment = "核对工作区。".repeat(300) + "最后的验收标准";
+  await setting("步骤 2 任务").fill(assignment);
+  await click("串行");
+  assert.equal(await setting("步骤 2 依赖").inputValue(), "0");
+  assert.ok((await setting("步骤 2 任务").inputValue()).length < 200);
+  await click("展开全文");
+  assert.equal(await setting("步骤 2 任务").inputValue(), assignment);
+  await setting("步骤 2 任务").fill("总结");
+  console.log(
+    "PASS: workflow serial/parallel dependencies, folded preview and intact assignment",
+  );
   await click("添加步骤");
   await click("删除步骤 3");
   assert.equal(await page.locator(".workflow-row").count(), 2);
@@ -2541,10 +2892,35 @@ try {
   const summary = await rendered.textContent();
   assert.match(summary, /工作流[\s\S]+领域专家[\s\S]+依赖步骤 1/);
   assert.doesNotMatch(summary, /\/workflow|"prompt"/);
+  const primaryActions = page.locator(".composer .toolbar > button.circle");
+  const onlyAction = async (name) => {
+    await button(name, page.locator(".composer .toolbar")).waitFor();
+    assert.equal(await primaryActions.count(), 1);
+    assert.equal(await primaryActions.getAttribute("aria-label"), name);
+  };
+  await composer.fill("   ");
+  await onlyAction("停止生成");
+  await composer.fill("123");
+  await onlyAction("加入队列");
+  await snapshot("one-action-queue");
+  await click("添加");
+  await button("停止生成",page.locator(".composer .popover")).waitFor();
+  await escape();
+  assert.equal(await composer.inputValue(), "123");
   await composer.fill("");
+  await onlyAction("停止生成");
+  await snapshot("one-action-stop");
   assert.ok(await paste(middle));
+  await onlyAction("加入队列");
   await composer.fill("原草稿");
-  await click("子智能体");
+  assert.equal(
+    await page
+      .locator('.toolbar [data-composer-menu="roles"], .toolbar .lucide-bot')
+      .count(),
+    0,
+  );
+  await click("添加");
+  await click("会话调度");
   await page.locator(".popover button").filter({ hasText: "项目探索" }).click();
   await click("加入队列");
   await page.waitForFunction(
@@ -2554,6 +2930,9 @@ try {
   assert.equal((await calls("send"))[1].body, middle + "\n原草稿");
   await pastedCards.waitFor({ state: "detached" });
   assert.equal(await composer.inputValue(), "");
+  await onlyAction("停止生成");
+  assert.equal((await calls("stop")).length, 0);
+  console.log("PASS: one composer action for running tasks, blank drafts, queued replies and folded input");
   await chooseView("后台任务");
   await title("暂停队列");
   await title("恢复队列");
@@ -2737,11 +3116,27 @@ try {
     "65 天",
   );
   assert.equal(await page.locator(".plot polyline").count(), 2);
-  await page.getByText("70.0%", { exact: true }).waitFor();
+  assert.equal(await page.getByText("输入缓存命中率").count(), 0);
+  assert.equal(await page.locator(".metrics + .heatmap").count(), 1);
   await snapshot("usage");
   await click("每周");
   assert.equal(await page.locator(".heat-grid span").count(), 53);
+  const lastWeek = page.locator(".heat-grid span").last();
+  await lastWeek.hover();
+  const precise = (await lastWeek.getAttribute("aria-label")).split(" · ")[1];
+  await page.locator(".heat-tip").getByText(precise, { exact: true }).waitFor();
+  assert.match(
+    await page.locator(".heat-tip strong").innerText(),
+    /K\s*Token$/,
+  );
+  assert.ok(
+    await page
+      .locator(".heat-tip")
+      .evaluate((el) => el.getBoundingClientRect().right <= innerWidth),
+  );
+  await snapshot("usage-tip");
   await click("累计");
+  assert.equal(await page.locator(".heat-tip").count(), 0);
   const totals = await page.locator(".heat-grid span").evaluateAll((els) =>
     els.map(
       (el) =>
@@ -2814,6 +3209,18 @@ try {
   await setting("默认请求模板").selectOption(profile.id);
   await escape();
   await click("常规");
+  await button("程序目录").waitFor();
+  await button("会话与设置目录").waitFor();
+  await setting("搜索设置").fill("轨迹目录");
+  await setting("搜索设置").press("Enter");
+  await page.locator("#storage-panel").waitFor();
+  await click("清空设置搜索");
+  await setting("搜索设置").fill("SSH");
+  await setting("搜索设置").press("Enter");
+  await setting("SSH 主机").waitFor();
+  await click("清空设置搜索");
+  await click("常规");
+  console.log("PASS: settings search opens storage management and the SSH tab");
   await setting("搜索设置").fill("请求模板");
   await setting("搜索设置").press("Enter");
   await setting("默认请求模板").waitFor();
@@ -2841,6 +3248,7 @@ try {
   await click("控制其他设备");
   await button("打开远程桌面连接").waitFor();
   assert.equal((await calls("desktop_settings")).length, 0);
+  assert.equal(await button("手机连接").count(), 0);
   await click("SSH");
   await setting("SSH 主机").fill("demo@example");
   await setting("远程项目目录").fill("/home/demo");
@@ -2850,6 +3258,87 @@ try {
   await page.getByText("demo@example:/home/demo").waitFor();
   await snapshot("remote");
   await click("返回应用");
+  const entry = button("手机控制");
+  await entry.waitFor();
+  assert.ok(await entry.evaluate(el=>el.nextElementSibling?.textContent.includes("设置")));
+  await entry.click();
+  await page.locator("dialog.phone-login[open]").waitFor();
+  await snapshot("phone-entry");
+  const autoPhone=setting("启动 DH 时自动重连");
+  assert.equal(await autoPhone.isChecked(),false);
+  await autoPhone.check();
+  assert.equal(await page.locator(".settings-side").count(), 0);
+  const phoneDialog = page.locator("dialog.phone-login[open]");
+  assert.equal(await setting("手机连接方式").count(), 0);
+  assert.doesNotMatch(await phoneDialog.innerText(), /同 Wi-Fi|仅本机演示/);
+  const phoneActions = async (action) =>
+    (await calls("phone")).filter((c) => c.action === action);
+  const starts = () => phoneActions("start");
+  const testPhoneOpen = async (label, action, link) => {
+    assert.equal((await phoneActions(action)).length, 0);
+    await page.evaluate(() => { window.phoneOpenFails = true; });
+    await click(label, phoneDialog);
+    await phoneDialog.getByRole("alert").filter({hasText:"未能打开"}).waitFor();
+    assert.doesNotMatch(await phoneDialog.innerText(),/private-browser-error/);
+    assert.deepEqual(await phoneActions(action), [{action}]);
+    await click("复制链接",phoneDialog);
+    await button("已复制链接",phoneDialog).waitFor();
+    assert.equal(await page.evaluate(() => window.lastCopy),link);
+    await page.evaluate(() => { window.phoneOpenFails = false; });
+    await click(label,phoneDialog);
+    await button(label,phoneDialog).waitFor();
+    assert.deepEqual(await phoneActions(action), [{action},{action}]);
+    assert.equal(await phoneDialog.getByRole("alert").count(),0);
+  };
+  await click("登录并使用智能体");
+  await page.getByAltText("手机配对二维码").waitFor();
+  assert.deepEqual(await starts(), [{
+    action:"start", cloud:true, scope:"global", control:true, remember:true,
+  }]);
+  assert.equal(await setting("共享会话").count(), 0);
+  await testPhoneOpen("在浏览器中登录","open_login","https://v3.agents-anywhere.com/authorize?code=TEST");
+  await escape();
+  await page.locator("dialog.phone-login").waitFor({ state:"detached" });
+  await entry.click();
+  await page.getByAltText("手机配对二维码").waitFor();
+  assert.equal((await starts()).length, 1);
+  await page.evaluate(() => {
+    Object.assign(window.shared, {account: "Demo user", code: null, url: null});
+  });
+  await click("确认是我的账号并连接");
+  await page.getByText("已开启自动重连，断开后忘记授权").waitFor();
+  assert.equal(await page.getByText(/授权剩余|配对剩余|1 小时/).count(),0);
+  const shareDocs = phoneDialog.getByLabel("共享独立会话生成的文件");
+  assert.equal(await shareDocs.isChecked(),false);
+  await shareDocs.click();
+  await page.waitForFunction(()=>window.shared.outputs === true);
+  assert.equal(await shareDocs.isChecked(),true);
+  await shareDocs.click();
+  await page.waitForFunction(()=>window.shared.outputs === false);
+  await testPhoneOpen("打开官方工作台","open_workspace","https://v3.agents-anywhere.com/");
+  await click("完成");
+  await page.locator('.phone-badge[data-state="online"]').waitFor();
+  await page.evaluate(()=>window.phoneTransition({active:true,paired:false,reconnecting:true,error:"网络暂时不可用"}));
+  await page.locator('.phone-badge[data-state="retry"]').waitFor();
+  await entry.click();
+  await page.getByText("正在重连",{exact:true}).first().waitFor();
+  await phoneDialog.getByRole("alert").filter({hasText:"网络暂时不可用"}).waitFor();
+  await page.evaluate(()=>window.phoneTransition({active:true,paired:true,reconnecting:false,error:null}));
+  await button("完成").waitFor();
+  await click("断开连接");
+  assert.equal(await autoPhone.isChecked(),false);
+  await click("仅查看");
+  await page.getByAltText("手机配对二维码").waitFor();
+  assert.deepEqual((await starts()).at(-1), {
+    action:"start", cloud:true, scope:"global", control:false, remember:false,
+  });
+  assert.equal((await phoneActions("open_login")).length, 2);
+  assert.equal((await phoneActions("open_workspace")).length, 2);
+  await click("关闭连接");
+  await page.mouse.click(10,10);
+  await page.locator("dialog.phone-login").waitFor({ state:"detached" });
+  assert.equal(await page.locator(".settings-side").count(),0);
+  console.log("PASS: cloud-only phone login, explicit browser actions, copy on failure, reconnect status, revoke and view-only");
   await click("新聊天");
   await page.locator(".project-bar button").nth(1).click();
   await setting("搜索项目").fill("demo@");
@@ -2858,6 +3347,8 @@ try {
   await page.locator(".project-bar").getByText("demo@example").waitFor();
   await page.locator(".project-bar button").nth(1).click();
   await page.locator(".toast").click();
+  await page.locator(".project-search").waitFor({ state: "detached" });
+  await page.locator(".project-bar button").nth(1).click();
   const search = await page
     .locator(".project-search")
     .evaluate((el) =>
@@ -2948,6 +3439,20 @@ try {
   await page.locator("html[data-theme=light]").waitFor();
   assert.equal(await setting("终端字号").count(), 0);
   await snapshot("appearance");
+  assert.equal(await setting("界面字体").isVisible(), false);
+  await setting("搜索设置").fill("界面字体");
+  await setting("搜索设置").press("Enter");
+  await setting("界面字体").waitFor();
+  await click("清空设置搜索");
+  assert.equal(await setting("界面字体").inputValue(), "system");
+  assert.equal(await setting("内容字体").inputValue(), "inherit");
+  assert.equal(await page.locator(".font-notice").count(), 0);
+  assert.equal(
+    await setting("界面字体").evaluate((el) => el.clientHeight),
+    await setting("界面字号").evaluate((el) => el.clientHeight),
+  );
+  await page.locator(".appearance-advanced > summary").click();
+  assert.equal(await setting("界面字体").isVisible(), false);
   await page.locator(".appearance-advanced > summary").click();
   await setting("内容字号").selectOption("19");
   await setting("拼写检查").check();
@@ -2976,7 +3481,7 @@ try {
   await click("恢复默认外观");
   await click("确认恢复");
   assert.equal(await setting("界面字号").inputValue(), "14");
-  assert.equal(await setting("内容字号").inputValue(), "14");
+  assert.equal(await setting("内容字号").inputValue(), "15");
 
   await click("模型设置");
   await snapshot("providers");
@@ -3056,6 +3561,7 @@ try {
   assert.equal(await page.locator(".project-row").count(), 0);
   await click("项目", page.locator(".scrollside"));
   await click("选择模型");
+  await page.locator(".effort-current").click();
   const picker = await page.locator(".picker-list").innerText();
   assert.match(picker, /model-c/);
   assert.doesNotMatch(picker, /model-b/);
@@ -3143,6 +3649,7 @@ try {
   );
   await click("返回应用");
   await click("选择模型");
+  await page.locator(".effort-current").click();
   assert.match(await page.locator(".provider-trigger").innerText(), /DH 路由/);
   await snapshot("magpie-picker");
   assert.match(
@@ -3180,6 +3687,17 @@ try {
   assert.equal(webFirst.sid, "one");
   assert.equal(webFirst.url, "http://localhost:5173/");
   assert.ok(webFirst.width > 100 && webFirst.height > 90);
+  await startDrag(-60);
+  await webOp("hide");
+  await page.mouse.up();
+  await page.waitForFunction(
+    (width) =>
+      window.calls.some(
+        (c) => c.cmd === "browser" && c.p.op === "show" && c.p.width > width,
+      ),
+    webFirst.width,
+  );
+  await divider.press("Enter");
   await click("新建网页");
   await webOp("hide");
   assert.equal(await setting("网页地址").inputValue(), "");
@@ -3205,12 +3723,14 @@ try {
   await snapshot("browser-reader");
   await click("返回网页");
   await click("展开网页");
+  assert.equal(await divider.isVisible(), false);
   await page.evaluate(() => window.askWindow("short-review"));
   await page.locator(".web-panel .approval").waitFor();
   assert.equal(await page.locator(".approval").count(), 1);
   await click("拒绝", page.locator(".web-panel"));
   await page.locator(".approval").waitFor({ state: "detached" });
   await click("恢复分栏");
+  await divider.waitFor();
   await setting("外部浏览器").selectOption("edge");
   await click("用外部浏览器打开");
   await click("取消", page.locator(".confirm-dialog"));
@@ -3262,6 +3782,7 @@ try {
   await page.emulateMedia({ colorScheme: "dark" });
   await snapshot("browser-dark");
   await page.setViewportSize({ width: 760, height: 580 });
+  assert.equal(await divider.isVisible(), false);
   await page.evaluate(() => window.askWindow("short-review"));
   await page.locator(".web-panel .approval").waitFor();
   await click("拒绝", page.locator(".web-panel"));
@@ -3400,6 +3921,25 @@ try {
     .locator(".slash-menu button span")
     .allTextContents();
   assert.equal(new Set(slashNames).size, slashNames.length);
+  await composer.fill("已有任务/pla");
+  assert.equal(await page.locator(".slash-menu").count(), 0);
+  await composer.fill("已有任务 /pla");
+  await page
+    .locator(".slash-menu button")
+    .filter({ hasText: "/plan" })
+    .first()
+    .click();
+  assert.equal(await composer.inputValue(), "/plan 已有任务 ");
+  await composer.fill("保留这段 /mod");
+  await composer.press("Enter");
+  await page.locator(".provider-options").waitFor();
+  await escape();
+  assert.equal(await composer.inputValue(), "保留这段 ");
+  await composer.fill("https://example.org/a/b");
+  assert.equal(await page.locator(".slash-menu").count(), 0);
+  console.log(
+    "PASS: whitespace slash completion preserves existing text and ignores path separators",
+  );
   await composer.fill("/swarm 你能做什么");
   assert.equal(
     await page.locator(".cmd-overlay .cmd-token").innerText(),
@@ -3448,7 +3988,7 @@ try {
   await page.evaluate(() =>
     window.setSteps(["done", "running", "pending", "pending"]),
   );
-  await page.locator(".todo-badge").filter({ hasText: "1/4" }).waitFor();
+  assert.equal(await page.locator(".todo-badge").count(), 0);
   await command("/swarm 检查任务");
   await page.locator(".toast").filter({ hasText: "调度已关闭" }).click();
   await command("/team 2 审查");
@@ -3479,7 +4019,7 @@ try {
   console.log(
     "PASS: agent team board shows roles and dependencies; off and cancelled actions do not send",
   );
-  await command("/todo");
+  await command("/crew");
   await page.locator(".todo-sheet").waitFor();
   assert.equal(await page.locator(".todo-item[data-status=done]").count(), 1);
   await page.getByText(/收到 2 条消息/).waitFor();
@@ -3504,38 +4044,33 @@ try {
   await click("停止第 2 项");
   await click("取消", page.locator(".confirm-dialog"));
   assert.equal((await calls("stop_child")).length, 0);
-  if (!(await page.locator(".todo-sheet").isVisible())) await command("/todo");
+  if (!(await page.locator(".todo-sheet").isVisible())) await command("/crew");
   await click("停止第 4 项");
   await click("停止子任务", page.locator(".confirm-dialog"));
   assert.deepEqual(await calls("stop_child"), [
     { sid: "one", job: "a", idx: 4 },
   ]);
-  if (!(await page.locator(".todo-sheet").isVisible())) await command("/todo");
+  if (!(await page.locator(".todo-sheet").isVisible())) await command("/crew");
   console.log(
     "PASS: worktree setting, team inbox counter, isolated child cancellation and confirmation",
   );
   await page.evaluate(() =>
     window.setSteps(["done", "done", "running", "pending"]),
   );
-  await page.locator(".todo-badge").filter({ hasText: "2/4" }).waitFor();
-  await snapshot("todo-live");
+  await page.locator(".todo-item[data-status=done]").nth(1).waitFor();
   await page.evaluate(() =>
     window.setSteps(["done", "done", "failed", "skipped"]),
   );
-  await page.locator(".todo-badge").filter({ hasText: "失败 2/4" }).waitFor();
+  await page.locator(".todo-item[data-status=failed]").waitFor();
   await page.evaluate(() => window.setSteps(["done", "done", "done", "done"]));
-  await page.locator(".todo-badge").filter({ hasText: "已完成 4/4" }).waitFor();
-  assert.equal(await page.locator(".todo-item[data-status=done]").count(), 4);
-  await snapshot("todo-complete");
+  await page.locator(".todo-item[data-status=done]").nth(3).waitFor();
   await escape();
   await command("/resume two");
-  await page.locator(".todo-badge").waitFor({ state: "detached" });
   await command("/resume one");
-  await page.locator(".todo-badge").filter({ hasText: "4/4" }).waitFor();
-  await command("/agents");
-  await setting("显示任务清单").uncheck();
-  await click("返回应用");
-  await page.locator(".todo-badge").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".todo-badge,.todo-sheet").count(), 0);
+  console.log(
+    "PASS: team board is opt-in, without a persistent checklist or completion badge",
+  );
   await command("/workflow 只规划，不执行");
   assert.equal(
     await page.locator(".workflow-row textarea").first().inputValue(),
@@ -3602,6 +4137,39 @@ try {
     "PASS: local commands, arguments, confirm permissions, no implicit send, task progress, settings and session isolation",
   );
   await page.reload();
+  await page.evaluate(() => (window.testTimeline = true));
+  await row("第二条").click();
+  const underway = page.locator(".underway");
+  await underway.locator(".tool-group").nth(1).waitFor();
+  assert.equal(await underway.locator(".progress-note").count(), 2);
+  assert.equal(await underway.locator(".tool-result").count(), 0);
+  const svgMark = underway.locator('.file-mark[data-ext="svg"]');
+  await svgMark.waitFor();
+  assert.equal(
+    await svgMark.evaluate((mark) => {
+      const range = document.createRange();
+      range.selectNodeContents(mark);
+      return range.getClientRects().length;
+    }),
+    1,
+    "SVG file mark must fit on one line",
+  );
+  await snapshot("timeline-live");
+  await underway.getByText("已发送 2 条协作消息").click();
+  await underway.getByText("已向成员 #2 发送消息").waitFor();
+  await underway.getByText("已运行 3 条命令").click();
+  assert.equal(await underway.locator(".tool-result").count(), 0);
+  await underway.getByText("npm run build", { exact: true }).click();
+  await underway
+    .locator(".command-outcome")
+    .filter({ hasText: "成功" })
+    .waitFor();
+  assert.equal(await underway.locator(".tool-result").count(), 1);
+  await snapshot("timeline-open");
+  console.log(
+    "PASS: interleaved updates, nested team and command details, collapsed raw output",
+  );
+  await page.reload();
   await page.evaluate(() => (window.testArtifacts = true));
   await row("第二条").click();
   const cards = page.locator(".artifact-card");
@@ -3609,9 +4177,69 @@ try {
   assert.equal((await calls("artifact_export")).length, 0);
   assert.equal((await calls("artifact_read")).length, 0);
   assert.equal(
-    await cards.first().locator(".artifact-meta small").innerText(),
-    "网站 · HTML",
+    await cards.first().locator(".artifact-meta small").textContent(),
+    "已保存到本机 · 网站 · HTML",
   );
+  const savedLink = page
+    .locator('.markdown .artifact-source-link[data-message="2"]')
+    .first();
+  await savedLink.filter({ hasText: "预览 HTML 动画" }).waitFor();
+  await savedLink.hover();
+  await page
+    .locator(".link-tooltip")
+    .filter({
+      hasText:
+        "C:\\Users\\Alex\\.dh\\workspace\\default\\会话\\任务\\我的 页面.html",
+    })
+    .waitFor();
+  await snapshot("file-hover");
+  const popupFile = page.locator(".file-menu");
+  const actionFile = (name) =>
+    popupFile.getByRole("menuitem", { name, exact: true });
+  await savedLink.click({ button: "right" });
+  await popupFile.waitFor();
+  assert.equal(await page.locator(".link-tooltip").count(), 0);
+  await snapshot("file-context");
+  await actionFile("打开方式").click();
+  await actionFile("选择其他应用…").waitFor();
+  await escape();
+  await actionFile("复制文件内容").click();
+  await page.waitForFunction(() =>
+    window.lastCopy?.includes("<h1>会话作品</h1>"),
+  );
+  assert.deepEqual((await calls("artifact_read")).at(-1), {
+    sid: "two",
+    message: 2,
+  });
+  await savedLink.press("Shift+F10");
+  await actionFile("复制路径").click();
+  await page.waitForFunction(
+    () =>
+      window.lastCopy ===
+      "C:\\Users\\Alex\\.dh\\workspace\\default\\会话\\任务\\我的 页面.html",
+  );
+  assert.deepEqual((await calls("output_location")).at(-1), {
+    sid: "two",
+    message: 2,
+    action: "path",
+  });
+  await cards.first().click({ button: "right" });
+  await actionFile("另存为…").click();
+  assert.deepEqual((await calls("output_location")).at(-1), {
+    sid: "two",
+    message: 2,
+    action: "save_as",
+  });
+  await savedLink.click({ button: "right" });
+  await page.mouse.click(387, 165);
+  await popupFile.waitFor({ state: "detached" });
+  console.log(
+    "PASS: exact receipt path, keyboard and mouse file actions, copy source and save as",
+  );
+  await savedLink.click();
+  await page.locator("iframe.artifact-preview").waitFor();
+  assert.equal((await calls("artifact_export")).length, 0);
+  await click("关闭工作区面板");
   await page.locator(".artifact-delivery .action-trigger").first().click();
   await click("查看源码", page.locator(".action-menu"));
   await page.locator(".artifact-source").waitFor();
@@ -3622,6 +4250,20 @@ try {
   assert.equal(await previewFrame.getAttribute("sandbox"), "");
   const previewDoc = page.frameLocator("iframe.artifact-preview");
   await previewDoc.getByText("会话作品").waitFor();
+  const previewWidth = await workWidth();
+  await startDrag(58);
+  assert.equal(
+    await previewFrame.evaluate((node) => getComputedStyle(node).pointerEvents),
+    "none",
+  );
+  await page.mouse.up();
+  assert.equal(await workWidth(), previewWidth - 58);
+  await divider.press("Enter");
+  assert.equal(await workWidth(), previewWidth);
+  assert.notEqual(
+    await previewFrame.evaluate((node) => getComputedStyle(node).pointerEvents),
+    "none",
+  );
   assert.equal(await previewDoc.locator("svg circle").count(), 1);
   assert.equal(await previewDoc.locator("svg animate").count(), 1);
   const circleX = () =>
@@ -3643,7 +4285,34 @@ try {
   assert.ok(
     (await page.locator(".artifact-source").innerText()).includes("<script>"),
   );
-  await click("另存为");
+  assert.equal(
+    await page.locator(".artifact-bar").getByText("另存为").count(),
+    0,
+  );
+  const exitsBeforePreview = (await calls("exit_app")).length;
+  await click("文件", page.locator(".titlebar"));
+  await click("退出 DH", page.locator(".titlebar"));
+  await page.waitForFunction(
+    (count) =>
+      window.calls.filter((c) => c.cmd === "exit_app").length === count + 1,
+    exitsBeforePreview,
+  );
+  await title("在文件夹中显示");
+  assert.deepEqual((await calls("output_location")).at(-1), {
+    sid: "two",
+    message: 2,
+    reveal: true,
+  });
+  await page.locator(".artifact-delivery .action-trigger").first().click();
+  await click("复制路径", page.locator(".action-menu"));
+  await page.waitForFunction(
+    () =>
+      window.lastCopy ===
+      "C:\\Users\\Alex\\.dh\\workspace\\default\\会话\\任务\\我的 页面.html",
+  );
+  assert.equal((await calls("artifact_export")).length, 0);
+  await page.locator(".artifact-delivery .action-trigger").first().click();
+  await click("另存为", page.locator(".action-menu"));
   assert.deepEqual((await calls("artifact_export")).at(-1), {
     sid: "two",
     message: 2,
@@ -3680,7 +4349,7 @@ try {
   assert.equal((await calls("read")).at(-1).project, "p");
   await snapshot("written-file");
   await click("关闭工作区面板");
-  await page.locator(".turn-activity.completed > summary").click();
+  await page.locator(".turn-activity.completed > .activity-toggle").click();
   await page.locator(".cmd-preview").click();
   await page.locator(".tool-result .project-source").first().waitFor();
   assert.deepEqual(
@@ -3689,6 +4358,12 @@ try {
   );
   await page.locator(".tool-result .project-source").first().click();
   await page.locator("iframe.artifact-preview").waitFor();
+  await title("在文件夹中显示");
+  assert.deepEqual((await calls("output_location")).at(-1), {
+    project: "p",
+    path: "dist/测试 文件.html",
+    reveal: true,
+  });
   await click("关闭工作区面板");
   console.log(
     "PASS: confirmed GitHub command links, project-only output paths and HTML preview",
@@ -3770,6 +4445,7 @@ try {
     () => document.querySelector("#prompt").value === "第二条排队消息",
   );
   await composer.fill("修改后的内容");
+  await onlyAction("保存修改");
   await click("保存修改");
   await queued.nth(1).getByText("修改后的内容").waitFor();
   assert.equal(await composer.inputValue(), "编辑前的独立草稿");
@@ -3931,6 +4607,22 @@ try {
     };
   });
   assert.ok(streamMetrics.animated > 0);
+  // Even a sparse packet over 256 characters should paint progressively.
+  const delays = await page.evaluate(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const host = document.querySelector(".stream-content .plain");
+    const old = host.textContent;
+    const part = "按顺序显示这一批文字。".repeat(32);
+    const encoder = new TextEncoder();
+    window.pushChunk({
+      sid: "one", phase: "正在响应", revision: 39, from: encoder.encode(old).length,
+      size: encoder.encode(old + part).length, part,
+    });
+    if (host.textContent !== old + part) throw Error("Lost burst text");
+    return [...host.lastChild.childNodes].map((n) => parseFloat(n.style.animationDelay));
+  });
+  assert.ok(delays.length > 1 && delays.length <= 8);
+  assert.ok(delays[0] < delays.at(-1) && delays.at(-1) <= 144);
   await page
     .locator(".stream-content .stream-ink")
     .first()
@@ -3955,6 +4647,8 @@ try {
     });
   });
   assert.equal(await page.locator(".stream-content .stream-ink").count(), 0);
+  assert.equal(await page.locator(".draft-file").count(), 0);
+  await page.locator(".live-summary summary").first().click();
   await page
     .locator(".draft-file strong")
     .filter({ hasText: "demo.html" })
@@ -4074,6 +4768,80 @@ try {
   await composer.waitFor();
   await page.evaluate(() => window.releaseProbe());
   assert.equal(await page.getByText("成功 · model-a").count(), 0);
+  await page.reload();
+  await row("第一条").click();
+  await command("/effort max");
+  await row("第二条").click();
+  await page.locator(".effort-label").filter({ hasText: "Max" }).waitFor();
+  await command("/new");
+  await page.locator(".effort-label").filter({ hasText: "Max" }).waitFor();
+  await page.reload();
+  await row("项目聊天").click();
+  await page.locator(".effort-label").filter({ hasText: "Max" }).waitFor();
+  await composer.fill("test profile effort");
+  await composer.press("Enter");
+  await waitCall("send");
+  assert.equal((await calls("send")).at(-1).effort, "max");
+  console.log(
+    "PASS: effort survives provider/model changes, chat switches, new chat and reload through submission",
+  );
+  await page.reload();
+  await page.evaluate(() => (window.failedRequest = "tool"));
+  await row("第一条").click();
+  const failure = page.locator(".request-failure");
+  await failure.waitFor();
+  assert.equal(await button("在新分支重试").count(), 0);
+  await row("第二条").click();
+  await page.evaluate(() => (window.failedRequest = "plain"));
+  for (const [reason, title, settings, retry, expanded] of [
+    ["模型请求未完成: HTTP 429 · POST /chat：服务商报告额度不足", "可用额度不足", false, true, false],
+    ["模型请求未完成: HTTP 503 · POST /chat", "服务暂时不可用", true, true, false],
+    ["模型请求未完成: 模型连接提前关闭，未收到结束事件", "响应中断", false, true, false],
+    ["已达到模型输出上限。", "已达输出上限", true, false, false],
+    ["工作流步骤 3 失败: 本地读写失败", "工作流未完成", false, false, true],
+  ]) {
+    await page.evaluate((text) => (window.failureReason = text), reason);
+    await row("第一条").click();
+    await failure.getByText(title, { exact: true }).waitFor();
+    assert.equal(await failure.locator("details").evaluate((el) => el.open), expanded);
+    assert.equal(await button("模型设置", failure).isVisible(), settings);
+    assert.equal(await button("在新分支重试", failure).isVisible(), retry);
+    await row("第二条").click();
+    await failure.waitFor({ state: "detached" });
+  }
+  await page.evaluate(() => (window.failureReason = "任务已停止。请核对已执行的操作。"));
+  await row("第一条").click();
+  await page.locator(".request-stopped").waitFor();
+  assert.equal(await failure.count(), 0);
+  await row("第二条").click();
+  await page.locator(".request-stopped").waitFor({ state: "detached" });
+  await page.evaluate(() => (window.failureReason = null));
+  console.log("PASS: actionable model, quota, stream and workflow errors, neutral cancellation");
+  await row("第一条").click();
+  await button("在新分支重试").waitFor();
+  assert.equal(await failure.locator("details").evaluate((e) => e.open), false);
+  await failure.locator("summary").click();
+  assert.match(await failure.innerText(), /Magpie/);
+  await click("复制原因", failure);
+  await page.waitForFunction(() => window.lastCopy?.includes("HTTP 403"));
+  assert.match(await page.evaluate(() => window.lastCopy), /Magpie/);
+  await failure.locator("summary").click();
+  await page.locator("article.user").first().hover();
+  await click("编辑消息");
+  const editing = page.getByLabel("编辑此消息");
+  assert.equal(await editing.evaluate((el) => getComputedStyle(el).outlineStyle), "none");
+  await snapshot("request-edit");
+  await escape();
+  await click("模型设置", failure);
+  await click("返回应用");
+  await click("在新分支重试");
+  await waitCall("send");
+  const replay = (await calls("send")).at(-1);
+  assert.equal(replay.source, "one");
+  assert.equal(replay.before, 1);
+  assert.notEqual(replay.sid, replay.source);
+  assert.match(replay.body, /动态 SVG/);
+  console.log("PASS: single edit focus, 403 details, settings and branch retry without replaying tools");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: parallel connection and tool probes, model switching, cancellation and late response isolation",

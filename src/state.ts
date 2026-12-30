@@ -10,6 +10,11 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import { efforts } from "./models";
 import { forgetReply } from "./replyCache";
+import {
+  mergeSummary,
+  snapshotBytes,
+  type SummaryUpdate,
+} from "./streamSummary";
 import { ask } from "./Confirm";
 export interface RequestProfile {
   id: string;
@@ -48,13 +53,13 @@ export function defaultAppearance() {
     accent: "dh",
     ui_font: "system",
     content_font: "inherit",
-    content_size: 14,
+    content_size: 15,
     full_width: false,
     translucent: false,
     spellcheck: false,
     pointer: true,
-    light: ["#ffffff", "#202123"],
-    dark: ["#222325", "#f3f3f3"],
+    light: ["#ffffff", "#0a0a0a"],
+    dark: ["#000000", "#ffffff"],
   };
 }
 export type AppearancePrefs = ReturnType<typeof defaultAppearance>;
@@ -89,7 +94,6 @@ export interface Preferences {
   browser: boolean;
   files_only: boolean;
   sandbox: boolean;
-  show_todos: boolean;
   smart_teams: boolean;
   plan_teams: boolean;
   auto_worktrees: boolean;
@@ -171,6 +175,8 @@ export interface Item {
     more?: boolean;
     path?: string;
     artifact?: string;
+    storage?: "workspace" | "output" | "folder";
+    workflow_preview?: string;
     owner?: string;
     bytes?: number;
     project?: string;
@@ -220,6 +226,9 @@ interface Page {
 }
 type PageRefresh = Page | (Pick<Page, "queue" | "todos"> & { unchanged: true });
 interface Live {
+  frame?: number;
+  size?: number;
+  summarySize?: number;
   file?: { path: string; excerpt: string; bytes: number; edit: boolean } | null;
   appendStart?: number;
   startedAt?: number;
@@ -254,6 +263,7 @@ export const roles: Record<string, string> = {
 };
 export const native = isTauri();
 interface Platform {
+  output_dir?: string;
   version?: string;
   channel?: string;
   updates?: boolean;
@@ -299,7 +309,6 @@ export const [cfg, setCfg] = createStore<Config>({
     files_only: false,
     sandbox: false,
     auto_compact: true,
-    show_todos: true,
     smart_teams: true,
     plan_teams: true,
     auto_worktrees: false,
@@ -341,7 +350,9 @@ export const [live, setLive] = createStore<Live>({
 export const [sid, setSid] = createSignal(""),
   [pid, setPid] = createSignal(""),
   [model, setModel] = createSignal(""),
-  [effortOverride, setEffortOverride] = createSignal<string | null>(null),
+  [effortOverride, setEffortOverride] = createSignal(
+    localStorage.getItem("dh.effort"),
+  ),
   [autoDelegate, setAutoDelegate] = createSignal(true),
   [role, setRole] = createSignal(""),
   [permission, setPermission] = createSignal<Permission>("ask");
@@ -441,7 +452,7 @@ export async function copyMessage(m: Item) {
   try {
     const source = sid();
     const text =
-      (m.parts ?? 1) > 1
+      (m.parts ?? 1) > 1 || m.activity?.workflow_preview
         ? await api<string>("message_part", {
             sid: source,
             id: m.id,
@@ -530,11 +541,9 @@ export function save(
       if (fallback) chooseModel(fallback);
       else {
         setModel("");
-        setEffortOverride(null);
       }
     } else if (!sid() && (!selected() || (defaultChanged && !draft()))) {
       setModel(cfg.default);
-      setEffortOverride(null);
     }
   });
 }
@@ -543,21 +552,35 @@ let generation = 0,
   // A reloaded WebView must supersede subscriptions from the preceding document.
   loadId = Math.floor(performance.timeOrigin * 1000),
   deltaBusy = false,
-  deltaNeeded = false,
-  offset = 0;
+  deltaNeeded = false;
 export const memoryDrafts = new Map<
   string,
   { base: { text: string | null; path: string }; text: string }
 >();
+let sidebarVersion: unknown;
 export async function refresh() {
   const seq = ++refreshId;
-  const next = await api<typeof index>("index");
+  const next = await api<
+    (typeof index & { version?: unknown }) | { phases: [string, string][] }
+  >("index", { version: sidebarVersion });
   if (seq !== refreshId) return;
+  if ("phases" in next) {
+    if (next.phases.length) {
+      const phases = new Map(next.phases);
+      setIndex(
+        "sessions",
+        (s) => phases.has(s.id),
+        (s) => ({ phase: phases.get(s.id) }),
+      );
+    }
+    return;
+  }
   for (const key of memoryDrafts.keys()) {
     if (key && !next.projects.some((project) => project.id === key))
       memoryDrafts.delete(key);
   }
-  setIndex(reconcile(next));
+  setIndex(reconcile({ projects: next.projects, sessions: next.sessions }));
+  sidebarVersion = next.version;
 }
 // Anchor elapsed time to the turn, not to when its view was mounted or last refreshed.
 function startedAt(state: Pick<Live, "elapsed" | "running">) {
@@ -616,38 +639,41 @@ async function reload() {
         kept.length < merged.length || (!older.length ? next.more : page.more),
       );
     }
-    const bytes = new TextEncoder().encode(state.text || "").length;
     // A push can arrive between the live snapshot and a slow page read. Do not
     // let stale idle/summary state roll back a newer turn or its elapsed time.
     if (state.revision != null && state.revision < (live.revision ?? 0)) return;
+    const bytes = state.size ?? snapshotBytes(state.text);
     const ahead =
       live.phase &&
       state.phase &&
       live.revision === state.revision &&
-      (offset > bytes ||
-        (live.file?.bytes ?? 0) > (state.file?.bytes ?? 0) ||
+      ((live.frame ?? 0) > (state.frame ?? 0) ||
+        (live.size ?? 0) > bytes ||
+        (state.frame == null &&
+          (live.file?.bytes ?? 0) > (state.file?.bytes ?? 0)) ||
         (live.summary?.length ?? 0) > (state.summary?.length ?? 0));
     if (ahead)
       setLive({
         running: state.running,
-        command: state.command,
         elapsed: state.elapsed,
         startedAt: state.startedAt,
         requests: state.requests,
         waiting: state.waiting,
       });
     else {
-      setLive(reconcile({ ...state, appendStart: undefined }));
-      offset = bytes;
+      setLive(
+        reconcile({
+          ...state,
+          size: bytes,
+          summarySize: state.summarySize ?? snapshotBytes(state.summary),
+          appendStart: undefined,
+        }),
+      );
     }
   });
-  if (state.phase) attempt(pull());
-}
-function latestSummary(delta: { revision: number; summary?: string }) {
-  return delta.revision === live.revision &&
-    (live.summary?.length ?? 0) > (delta.summary?.length ?? 0)
-    ? live.summary
-    : (delta.summary ?? null);
+  // Native snapshots subscribe before the capture and carry both cursors.
+  // Only older backends need a second round trip to catch up.
+  if (state.phase && state.size == null) attempt(pull());
 }
 async function pull() {
   if (deltaBusy) {
@@ -662,30 +688,50 @@ async function pull() {
         gen = generation,
         seq = loadId;
       const delta = await api<{
+        frame?: number;
         from: number;
         size: number;
         revision: number;
         part: string;
         phase: string;
         summary?: string;
+        summarySize?: number;
+        command?: string | null;
         file?: Live["file"];
         elapsed?: number;
         running?: string | null;
-      } | null>("delta", { sid: id, offset, revision: live.revision || 0 });
+      } | null>("delta", {
+        sid: id,
+        offset: live.size ?? 0,
+        revision: live.revision || 0,
+      });
       if (
         delta &&
         gen === generation &&
         seq === loadId &&
         delta.revision >= (live.revision || 0) &&
-        (delta.revision !== live.revision || delta.size >= offset) &&
-        (!delta.from || delta.from === offset)
+        (delta.revision !== live.revision ||
+          (delta.size >= (live.size ?? 0) &&
+            (delta.frame ?? 0) >= (live.frame ?? 0)))
       ) {
-        offset = delta.size;
+        // A push may have filled part of the gap during recovery. Resume
+        // from its cursor instead of installing an overlapping prefix.
+        if (
+          delta.from &&
+          (delta.revision !== live.revision || delta.from !== live.size)
+        ) {
+          deltaNeeded ||=
+            delta.revision === live.revision && delta.from < (live.size ?? 0);
+          continue;
+        }
         setLive({
           appendStart: undefined,
+          frame: delta.frame,
+          size: delta.size,
           phase: delta.phase,
           ...turnTime(delta),
-          summary: latestSummary(delta),
+          ...mergeSummary(live, delta),
+          command: delta.command ?? null,
           file: delta.file ?? null,
           text: (delta.from ? live.text || "" : "") + delta.part,
           revision: delta.revision,
@@ -796,30 +842,57 @@ export async function init() {
   if (!native) return;
   trackReadState();
   await listen<string>("changed", (e) => schedule(e.payload));
-  await listen<{
-    sid: string;
-    revision: number;
-    from?: number;
-    size: number;
-    part?: string;
-    phase: string;
-    summary?: string;
-    file?: Live["file"];
-    elapsed?: number;
-    running?: string | null;
-  }>("delta", ({ payload: d }) => {
+  await listen<
+    SummaryUpdate & {
+      sid: string;
+      revision: number;
+      from?: number;
+      frame?: number;
+      size: number;
+      part?: string;
+      phase: string;
+      file?: Live["file"];
+      command?: string | null;
+      elapsed?: number;
+      running?: string | null;
+    }
+  >("delta", ({ payload: d }) => {
     if (d.sid !== sid() || !d.sid) return;
     if (d.revision < (live.revision ?? 0)) return;
     if (
-      d.part !== undefined &&
-      d.from === (d.revision === live.revision ? offset : 0)
+      d.revision === live.revision &&
+      d.frame != null &&
+      d.frame <= (live.frame ?? 0)
+    )
+      return;
+    // A missed frame can contain only a file hint, with neither text
+    // cursor moving. Recover it before accepting later text in the turn.
+    if (
+      d.revision === live.revision &&
+      d.frame != null &&
+      live.frame != null &&
+      d.frame > live.frame + 1
     ) {
-      offset = d.size;
+      attempt(pull());
+      return;
+    }
+    const summary = mergeSummary(live, d);
+    if (
+      summary &&
+      d.part !== undefined &&
+      d.from === (d.revision === live.revision ? (live.size ?? 0) : 0)
+    ) {
       setLive({
         appendStart: d.from ? (live.text?.length ?? 0) : 0,
+        frame: d.frame,
+        size: d.size,
         phase: d.phase,
+        command:
+          d.command === undefined && d.revision === live.revision
+            ? live.command
+            : (d.command ?? null),
         ...turnTime(d),
-        summary: latestSummary(d),
+        ...summary,
         file:
           d.file === undefined && d.revision === live.revision
             ? live.file
@@ -847,6 +920,16 @@ export async function init() {
   );
   await listen<string>("failure", (e) => notify(e.payload));
   const loaded = await api<Config>("config");
+  // Upgrade only the complete legacy DH palette. Custom colors stay untouched.
+  const appearance = loaded.prefs?.appearance;
+  if (
+    appearance?.accent === "dh" &&
+    appearance.light?.join() === "#ffffff,#202123" &&
+    ["#222325,#f3f3f3", "#060607,#f3f3f3"].includes(appearance.dark?.join())
+  ) {
+    const { light, dark } = defaultAppearance();
+    Object.assign(appearance, { light, dark });
+  }
   setCfg(reconcile({ ...loaded, prefs: { ...cfg.prefs, ...loaded.prefs } }));
   setModel(cfg.default);
   await refresh();
@@ -920,7 +1003,6 @@ export async function navigate(session?: Session, projectId = "", panel = "") {
 function openChat(session?: Session, projectId = "", panel = "") {
   if (!persist()) return;
   generation++;
-  offset = 0;
   batch(() => {
     hideSidebar();
     setSid(session?.id || "");
@@ -928,7 +1010,6 @@ function openChat(session?: Session, projectId = "", panel = "") {
     const available =
       session && cfg.models.some((m) => enabled(m) && m.id === session.model);
     setModel(available ? session.model : cfg.default);
-    setEffortOverride(available ? (session.effort ?? null) : null);
     setRole("");
     setAutoDelegate(session?.auto_delegate ?? true);
     setPermission(
@@ -943,6 +1024,9 @@ function openChat(session?: Session, projectId = "", panel = "") {
     setPage({ items: [], more: false, queue: [], todos: [], goal: null });
     setLive({
       running: null,
+      frame: 0,
+      size: 0,
+      summarySize: 0,
       command: null,
       startedAt: undefined,
       elapsed: null,
@@ -1171,26 +1255,36 @@ export async function addProject(item: Partial<Project> = {}, panel = "") {
     await navigate(undefined, next.id, panel);
   }
 }
-let selectionSaved = Promise.resolve();
+// A manual effort selection belongs to this desktop profile. Queue entries
+// still snapshot the effective value at send time. Only explicit reset clears it.
+let selectionSaved = Promise.resolve(),
+  selectionRevision = 0;
 export function chooseModel(
   id: string,
-  level: string | null = null,
+  level?: string | null,
   keepOpen = false,
 ) {
   const s = current();
-  const previous = [model(), effortOverride()] as const;
+  const previous = model();
+  const revision = ++selectionRevision;
+  if (level !== undefined) {
+    setEffortOverride(level);
+    try {
+      if (level === null) localStorage.removeItem("dh.effort");
+      else localStorage.setItem("dh.effort", level);
+    } catch {
+      notify("未能保存思考强度，本次运行期间仍然有效");
+    }
+  }
   setModel(id);
-  setEffortOverride(level);
   const value = effort();
   if (!keepOpen) setPopup("");
   if (s)
     selectionSaved = selectionSaved
       .then(() => sessionAction(s, "model", { model: id, effort: value }))
       .catch((e) => {
-        if (s.id === sid() && model() === id && effortOverride() === level) {
-          setModel(previous[0]);
-          setEffortOverride(previous[1]);
-        }
+        if (revision === selectionRevision && s.id === sid() && model() === id)
+          setModel(previous);
         notify(e);
       });
 }

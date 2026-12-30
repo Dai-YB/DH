@@ -1,4 +1,5 @@
 import { tr } from "./locale";
+import "./workflow.css";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import { Folder, Workflow, Play, Plus, Trash2 } from "lucide-solid";
@@ -47,6 +48,70 @@ const step = (role = "general"): Step => ({
   automatic: true,
   selected: [],
 });
+function StepPrompt(p: {
+  index: number;
+  value: string;
+  input: (text: string) => void;
+}) {
+  const [expanded, setExpanded] = createSignal(false);
+  const long = () =>
+    p.value.length > 600 && Array.from(p.value.slice(0, 1202)).length > 600;
+  const collapsed = () => long() && !expanded();
+  let area!: HTMLTextAreaElement;
+  function expand() {
+    setExpanded(true);
+    area.focus({ preventScroll: true });
+  }
+  return (
+    <>
+      <textarea
+        ref={area}
+        rows={long() && expanded() ? 8 : 3}
+        aria-label={`步骤 ${p.index + 1} 任务`}
+        value={
+          collapsed()
+            ? p.value.slice(0, 180).replace(/[\uD800-\uDBFF]$/, "") + "…"
+            : p.value
+        }
+        readOnly={collapsed()}
+        placeholder="填写具体职责、交付内容，以及交接给谁…"
+        onInput={(e) => {
+          const text = e.currentTarget.value;
+          setExpanded(true);
+          p.input(text);
+        }}
+        onFocus={() => setExpanded(true)}
+        onPaste={(e) => {
+          const raw = e.clipboardData?.getData("text/plain");
+          if (!raw || raw.length <= 600) return;
+          const { selectionStart, selectionEnd } = e.currentTarget;
+          const value =
+            p.value.slice(0, selectionStart) +
+            raw.replace(/\r\n?/g, "\n") +
+            p.value.slice(selectionEnd);
+          e.preventDefault();
+          setExpanded(false);
+          p.input(value);
+          e.currentTarget.blur();
+        }}
+      />
+      <Show when={long()}>
+        <div class="workflow-text-note">
+          <span>
+            运行时用临时 Markdown 保存全文，超出模型窗口时可分段查阅。
+          </span>
+          <button
+            aria-expanded={expanded()}
+            onClick={() => (expanded() ? setExpanded(false) : expand())}
+          >
+            {expanded() ? "收起" : "展开全文"}
+          </button>
+        </div>
+      </Show>
+    </>
+  );
+}
+
 export const [workflowDraft, setWorkflowDraft] = createSignal("");
 const [workflowSource, setWorkflowSource] = createSignal<string>();
 export { setWorkflowSource };
@@ -140,6 +205,11 @@ export function WorkflowForm(p: { configure: () => void }) {
             after.length > 1 ? "pick" : after.length ? String(after[0]) : "",
         })),
       );
+      setMode(
+        tasks.length > 1 && tasks.every((task) => !task.after.length)
+          ? "parallel"
+          : "auto",
+      );
       setImporting(false);
     } catch (e) {
       if (!closed) setProblem(String(e));
@@ -151,6 +221,35 @@ export function WorkflowForm(p: { configure: () => void }) {
     if (cfg.delegates && source()) void inspect();
   });
   const [enabling, setEnabling] = createSignal(false);
+  const [mode, setMode] = createSignal<"parallel" | "serial" | "auto">("auto");
+  function dependencyFor(i: number, role: string) {
+    if (!i || mode() === "parallel") return "";
+    // Only the legacy automatic layout turns summaries into a fan-in. Explicit
+    // serial mode always waits for exactly the previous step, regardless of role.
+    if (mode() === "auto" && role === "summary" && i > 1) return "all";
+    return String(i - 1);
+  }
+  function arrange(independent: boolean) {
+    setMode(independent ? "parallel" : "serial");
+    setRows(
+      rows.map((r, i) => ({
+        ...r,
+        automatic: true,
+        dependency: dependencyFor(i, r.role),
+        selected: [],
+      })),
+    );
+  }
+  const layout = () =>
+    rows.length === 1
+      ? mode() === "parallel"
+        ? "parallel"
+        : "serial"
+      : rows.every((r) => !r.dependency)
+        ? "parallel"
+        : rows.every((r, i) => !i || r.dependency === String(i - 1))
+          ? "serial"
+          : "custom";
   const queued = () => current()?.running || current()?.pending || live.phase;
   const ready = () =>
     !!selected() &&
@@ -192,9 +291,7 @@ export function WorkflowForm(p: { configure: () => void }) {
           n === 0
             ? ""
             : r.automatic
-              ? r.role === "summary" && n > 1
-                ? "all"
-                : String(n - 1)
+              ? dependencyFor(n, r.role)
               : d === String(i)
                 ? ""
                 : d === "pick" && n === 1
@@ -246,12 +343,37 @@ export function WorkflowForm(p: { configure: () => void }) {
           </>
         }
       >
-        <div class="flow-context row">
+        <div class="flow-context row workflow-schedule">
           <Folder />
           <span class="ellipsis">{project()?.name || "独立会话"}</span>
           <span>·</span>
           {permissions[permission()]}
-          <span>·</span>最多并行 {cfg.child_limit || 1} 步
+          <span class="spacer" />
+          <Show when={!importing()}>
+            <div class="workflow-modes" role="group" aria-label="步骤执行方式">
+              <button
+                aria-pressed={layout() === "serial"}
+                title="每一步等待上一步完成"
+                onClick={() => arrange(false)}
+              >
+                串行
+              </button>
+              <button
+                aria-pressed={layout() === "parallel"}
+                title="清除依赖，独立步骤同时执行"
+                onClick={() => arrange(true)}
+              >
+                并行
+              </button>
+            </div>
+            <span>
+              {layout() === "custom"
+                ? "按依赖执行"
+                : layout() === "parallel"
+                  ? "最多并行 " + (cfg.child_limit || 1) + " 步"
+                  : "依次执行"}
+            </span>
+          </Show>
         </div>
         <div class="row flow-tabs">
           <button
@@ -443,13 +565,7 @@ export function WorkflowForm(p: { configure: () => void }) {
                         const role = e.currentTarget.value;
                         setRows(i(), "role", role);
                         if (r.automatic && i() > 0)
-                          setRows(
-                            i(),
-                            "dependency",
-                            role === "summary" && i() > 1
-                              ? "all"
-                              : String(i() - 1),
-                          );
+                          setRows(i(), "dependency", dependencyFor(i(), role));
                       }}
                     >
                       <For each={Object.keys(roles)}>
@@ -541,14 +657,10 @@ export function WorkflowForm(p: { configure: () => void }) {
                       }
                     />
                   </Show>
-                  <textarea
-                    rows="3"
-                    aria-label={`步骤 ${i() + 1} 任务`}
+                  <StepPrompt
+                    index={i()}
                     value={r.prompt}
-                    placeholder="填写具体职责、交付内容，以及交接给谁…"
-                    onInput={(e) =>
-                      setRows(i(), "prompt", e.currentTarget.value)
-                    }
+                    input={(value) => setRows(i(), "prompt", value)}
                   />
                 </section>
               )}
@@ -561,7 +673,7 @@ export function WorkflowForm(p: { configure: () => void }) {
               onClick={() => {
                 setRows(rows.length, {
                   ...step(),
-                  dependency: String(rows.length - 1),
+                  dependency: dependencyFor(rows.length, "general"),
                 });
                 queueMicrotask(() =>
                   document

@@ -1,197 +1,139 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { Check, Copy, Download, Pencil, ArrowLeft } from "lucide-solid";
+import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { Download, Link2 } from "lucide-solid";
 import { api, attempt, copyText, notify, sid } from "./state";
+import { createShareLink } from "./shareLink";
 
-interface Message {
-  kind: "user" | "assistant";
-  body: string;
-}
 interface Snapshot {
-  items: Message[];
-  before: number | null;
+  text: string | null;
+  count: number;
+  last: number;
 }
 
 export function Share() {
   const source = sid();
-  const [older, setOlder] = createSignal(false);
-  const [page, setPage] = createSignal<Snapshot>(),
-    [excluded, setExcluded] = createSignal(new Set<number>()),
-    [busy, setBusy] = createSignal(false),
-    [error, setError] = createSignal(""),
-    [edited, setEdited] = createSignal<string>();
-  const chosen = createMemo(
-    () => page()?.items.filter((_, i) => !excluded().has(i)) ?? [],
-  );
-  const text = createMemo(
-    () =>
-      edited() ??
-      chosen()
-        .map((m) => `## ${m.kind === "user" ? "我" : "助手"}\n\n${m.body}`)
-        .join("\n\n"),
-  );
-  async function load(before?: number) {
+  const [snapshot, setSnapshot] = createSignal<Snapshot>();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [url, setUrl] = createSignal("");
+  const [publishing, setPublishing] = createSignal(false);
+  let closed = false;
+  onCleanup(() => {
+    closed = true;
+  });
+  onMount(async () => {
+    try {
+      setSnapshot(await api<Snapshot>("share_preview", { sid: source }));
+    } catch (e) {
+      setError(String(e));
+    }
+  });
+  async function publish() {
+    const text = snapshot()?.text;
+    if (!text || busy()) return;
+    setBusy(true);
+    setPublishing(true);
+    setError("");
+    try {
+      const link = await createShareLink(text, (data) => {
+        if (closed) throw Error("已关闭分享");
+        return api<string>("share_publish", data);
+      });
+      if (closed) return;
+      setUrl(link);
+      try {
+        await copyText(link);
+        notify("只读链接已复制");
+      } catch {
+        setError("无法写入剪贴板，请手动复制下方链接。");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPublishing(false);
+      setBusy(false);
+    }
+  }
+  async function save() {
+    const last = snapshot()?.last;
+    if (!last || busy()) return;
     setBusy(true);
     setError("");
     try {
-      const next = await api<Snapshot>("share_preview", {
-        sid: source,
-        before,
-      });
-      setOlder(before !== undefined);
-      setPage(next);
-      setEdited(undefined);
-      setExcluded(new Set<number>());
+      if (await api<boolean>("share_save", { sid: source, last }))
+        notify("完整对话已保存到本机");
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
     }
   }
-  onMount(() => void load());
-  async function save() {
-    if (busy() || !text().trim()) return;
-    setBusy(true);
-    try {
-      if (await api<boolean>("share_save", { text: text() }))
-        notify("分享副本已保存到本机");
-    } finally {
-      setBusy(false);
-    }
-  }
-  function toggle(i: number) {
-    const next = new Set(excluded());
-    if (!next.delete(i)) next.add(i);
-    setExcluded(next);
-  }
   return (
     <>
       <h2>分享对话</h2>
       <p>
-        仅包含选中的提问和回复，不含工具日志。复制或保存前请检查敏感内容，DH
-        不会上传对话。
+        链接和 Markdown
+        包含截至此刻的全部提问、公开进度和回复。请先检查敏感信息。
       </p>
-      <Show when={error()}>
-        <div role="alert" class="danger">
-          {error()}
-        </div>
-      </Show>
       <Show
-        when={page()}
-        fallback={
-          <span class="muted">{busy() ? "正在准备预览…" : "未能读取对话"}</span>
-        }
+        when={snapshot()}
+        fallback={!error() && <span class="muted">正在准备完整对话…</span>}
       >
-        {(snapshot) => (
-          <>
-            <div class="row share-selection">
-              <Show
-                when={edited() === undefined}
-                fallback={
-                  <>
-                    <button
-                      disabled={busy()}
-                      onClick={() => setEdited(undefined)}
-                    >
-                      <ArrowLeft /> 放弃编辑，重新选择
-                    </button>
-                    <span class="spacer" />
-                  </>
-                }
-              >
-                <button
-                  disabled={busy()}
-                  onClick={() =>
-                    setExcluded(
-                      excluded().size
-                        ? new Set<number>()
-                        : new Set(snapshot().items.map((_, i) => i)),
-                    )
-                  }
-                >
-                  {excluded().size ? "全选本页" : "取消全选"}
-                </button>
-                <small class="spacer">
-                  已选 {chosen().length} / {snapshot().items.length} 条
-                </small>
-                <Show when={snapshot().before}>
-                  <button
-                    disabled={busy()}
-                    onClick={() => void load(snapshot().before!)}
-                  >
-                    更早的消息
-                  </button>
-                </Show>
-                <Show when={older()}>
-                  <button disabled={busy()} onClick={() => void load()}>
-                    回到最新
-                  </button>
-                </Show>
-                <button
-                  disabled={busy() || !chosen().length}
-                  onClick={() => setEdited(text())}
-                >
-                  <Pencil /> 编辑副本
-                </button>
-              </Show>
-            </div>
+        {(data) => (
+          <Show
+            when={data().count}
+            fallback={<p>当前会话还没有已保存的消息。</p>}
+          >
             <Show
-              when={edited() === undefined}
+              when={data().text}
               fallback={
-                <textarea
-                  aria-label="分享副本"
-                  class="share-edit"
-                  disabled={busy()}
-                  value={edited()}
-                  onInput={(e) => setEdited(e.currentTarget.value)}
-                />
+                <p>完整对话过长，无法创建链接。可将全部内容保存为 Markdown。</p>
               }
             >
-              <div class="share-list">
-                <For
-                  each={snapshot().items}
-                  fallback={<p>当前会话还没有已保存的消息。</p>}
-                >
-                  {(m, i) => (
-                    <button
-                      aria-pressed={!excluded().has(i())}
-                      disabled={busy()}
-                      onClick={() => toggle(i())}
-                    >
-                      <span class="share-check">
-                        <Show when={!excluded().has(i())}>
-                          <Check />
-                        </Show>
-                      </span>
-                      <span class="spacer">
-                        <strong>{m.kind === "user" ? "我" : "助手"}</strong>
-                        <span class="plain">{m.body}</span>
-                      </span>
-                    </button>
-                  )}
-                </For>
+              <div class="share-preview" tabIndex={0} aria-label="完整对话预览">
+                {data().text}
               </div>
+              <p>
+                分享链接时，DH 会在本机加密后将快照上传至
+                PrivateBin.net。持有链接的人可在 24 小时内查看。保存 Markdown
+                仅在本机完成。
+              </p>
+            </Show>
+            <Show when={url()}>
+              <input
+                aria-label="只读分享链接"
+                class="share-url"
+                readOnly
+                value={url()}
+                onFocus={(e) => e.currentTarget.select()}
+              />
             </Show>
             <div class="row wrap share-actions">
-              <span class="muted spacer">
-                {snapshot().before || older() ? "仅分享本页" : "本地副本"}
-              </span>
+              <span class="muted spacer">共 {data().count} 条</span>
               <button
                 class="pill"
-                disabled={busy() || !text().trim()}
-                onClick={() => attempt(save())}
+                disabled={busy()}
+                onClick={() => void save()}
               >
                 <Download /> 保存 Markdown
               </button>
               <button
                 class="pill primary"
-                disabled={busy() || !text().trim()}
-                onClick={() => attempt(copyText(text()))}
+                disabled={busy() || !data().text}
+                onClick={() =>
+                  url() ? attempt(copyText(url())) : void publish()
+                }
               >
-                <Copy /> 复制分享内容
+                <Link2 />{" "}
+                {publishing() ? "正在创建…" : url() ? "复制链接" : "分享链接"}
               </button>
             </div>
-          </>
+          </Show>
         )}
+      </Show>
+      <Show when={error()}>
+        <div role="alert" class="danger">
+          {error()}
+        </div>
       </Show>
     </>
   );

@@ -1,5 +1,66 @@
 //! Native taskbar overlay. Draw locally without loading fonts or changing the window icon.
-use tauri::image::Image;
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager,
+};
+
+pub const TRAY: &str = "dh-main";
+
+fn restore(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.show()?;
+        if win.is_minimized()? {
+            win.unminimize()?;
+        }
+        win.set_focus()?;
+    }
+    Ok(())
+}
+
+pub fn setup_tray(app: &tauri::AppHandle) -> anyhow::Result<()> {
+    let icon = app
+        .default_window_icon()
+        .ok_or_else(|| anyhow::anyhow!("缺少托盘图标"))?;
+    let show = MenuItem::with_id(app, "dh-show", "打开 DH", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "dh-quit", "退出 DH", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    TrayIconBuilder::with_id(TRAY)
+        .icon(icon.clone())
+        .tooltip("DH")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                let _ = restore(tray.app_handle());
+            }
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "dh-show" => {
+                let _ = restore(app);
+            }
+            "dh-quit" => {
+                // Use the same close request as Alt+F4 so unsaved edits and
+                // running tasks are guarded and any prompt is visible.
+                if restore(app).is_ok() {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.close();
+                    }
+                }
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
 
 // 3 × 5 glyphs keep the digits distinct when Explorer scales the overlay to 16px.
 const GLYPHS: [[u8; 5]; 11] = [

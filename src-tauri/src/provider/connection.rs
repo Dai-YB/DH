@@ -294,7 +294,16 @@ pub(super) async fn checked(
         .as_str()
         .or_else(|| v["error"]["type"].as_str())
         .or_else(|| v["code"].as_str());
+    let quota_exhausted = [&v["error"]["code"], &v["error"]["type"]].iter().any(|x| {
+        matches!(
+            x.as_str(),
+            Some("insufficient_quota" | "billing_hard_limit_reached" | "insufficient_balance")
+        )
+    });
     let reason = match code {
+        _ if quota_exhausted => "服务商报告额度不足，请检查账户余额和用量上限",
+        402 => "请检查服务商账户的计费状态",
+        408 | 504 => "模型请求超时，请稍后重试",
         300..=399 => "服务商要求重定向，请直接填写最终 API 根地址。为保护密钥，未跟随跳转",
         401 if magpie => "Magpie 认证失败，请核对网关密钥，不要填写上游供应商密钥",
         403 if magpie => "Magpie 或上游拒绝了请求，请检查网关访问范围、模型或路由组授权以及 Magpie 请求记录",
@@ -310,19 +319,13 @@ pub(super) async fn checked(
         403 => "已携带密钥，请求仍被拒绝。请核对模型授权、协议、API 路径及网关访问策略",
         404 | 405 if list => "未找到模型列表接口，可手动添加模型 ID",
         404 | 405 => "请核对 API 根地址、请求协议及模型 ID",
-        400 | 413 | 422 => "请检查协议、工具、思考强度和输出 Token 设置",
+        413 => "请求过大，请缩短消息或减少附件",
+        400 | 422 => "请检查协议、工具、思考强度和输出 Token 设置",
         429 => "服务商限流或额度不足，请稍后重试",
         _ => "模型服务请求失败，请检查服务状态",
     };
     let msg = format!("HTTP {code} · {method} {path}：{reason}");
-    if matches!(code, 408 | 429 | 500 | 502 | 503 | 504 | 529)
-        && ![&v["error"]["code"], &v["error"]["type"]].iter().any(|x| {
-            matches!(
-                x.as_str(),
-                Some("insufficient_quota" | "billing_hard_limit_reached" | "insufficient_balance")
-            )
-        })
-    {
+    if matches!(code, 408 | 429 | 500 | 502 | 503 | 504 | 529) && !quota_exhausted {
         return Err(super::Transient(msg, retry_after).into());
     }
     bail!(msg)

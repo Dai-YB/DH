@@ -278,6 +278,9 @@ impl PublicSummary {
 // Keep the same allowlist for streaming part snapshots and final messages.
 // Never stringify an unknown block: it can hold private fields or a binary blob.
 fn public_part(part: &Value) -> Option<Cow<'_, str>> {
+    if part["thought"] == true {
+        return None;
+    }
     let text = match s(&part["type"]) {
         "text" | "output_text" => part["text"]
             .as_str()
@@ -334,6 +337,9 @@ pub struct Reply {
     response_parts: BTreeMap<PartKey, String>,
     response_ids: BTreeMap<String, usize>,
     reasoning_slots: BTreeMap<usize, usize>,
+    // Keep private block identity across deltas; the delta type alone is not
+    // sufficient when a compatibility gateway re-labels thinking as text.
+    private_blocks: std::collections::BTreeSet<usize>,
     response_bytes: usize,
     unordered: bool,
     replaced: bool,
@@ -389,6 +395,23 @@ impl Reply {
             self.text(suffix);
         }
         Ok(())
+    }
+    // A gateway may collapse several streamed parts into one item snapshot or
+    // output_text. Extend only after matching the whole unfiltered prefix.
+    fn combined_text(&mut self, item: Option<usize>, text: &str) -> Result<bool> {
+        let first = (item.unwrap_or(0), 0);
+        let last = (item.unwrap_or(usize::MAX), usize::MAX);
+        let mut suffix = text;
+        let mut target = first;
+        for (&key, raw) in self.response_parts.range(first..=last) {
+            let Some(rest) = suffix.strip_prefix(raw.as_str()) else {
+                return Ok(false);
+            };
+            suffix = rest;
+            target = key;
+        }
+        self.response_text(target, suffix, false)?;
+        Ok(true)
     }
     fn settle_parts(&mut self) {
         let parts = std::mem::take(&mut self.response_parts);
@@ -492,7 +515,12 @@ impl Reply {
                 } else {
                     self.chat_text(a, msg);
                 }
-                self.private += s(&msg["reasoning_content"]);
+                let reasoning = s(&msg["reasoning_content"]);
+                if a["delta"].is_object() {
+                    self.private += reasoning;
+                } else if reasoning.starts_with(&self.private) {
+                    reasoning.clone_into(&mut self.private);
+                }
                 if let Some(text) = msg["reasoning_summary"].as_str() {
                     self.thinking = true;
                     self.summary.push((0, 0), text, !a["delta"].is_object());
@@ -555,6 +583,21 @@ impl Reply {
                         self.response_ids.insert(id.to_owned(), idx);
                     }
                 }
+                if matches!(
+                    s(&v["type"]),
+                    "response.output_item.added" | "response.output_item.done"
+                ) {
+                    match s(&v["item"]["type"]) {
+                        "reasoning" => {
+                            self.private_blocks.insert(idx);
+                            ensure!(self.private_blocks.len() <= MAX_PARTS, "推理块过多");
+                        }
+                        "message" => {
+                            self.private_blocks.remove(&idx);
+                        }
+                        _ => {}
+                    }
+                }
                 let part = (idx, v["content_index"].as_u64().unwrap_or(0) as usize);
                 let summary = (idx, v["summary_index"].as_u64().unwrap_or(0) as usize);
                 match s(&v["type"]) {
@@ -568,6 +611,16 @@ impl Reply {
                     | "response.reasoning_summary_part.done" => {
                         self.summary.part(summary, &v["part"])
                     }
+                    "response.output_text.delta"
+                    | "response.output_text.done"
+                    | "response.content_part.added"
+                    | "response.content_part.done"
+                    | "response.refusal.delta"
+                    | "response.refusal.done"
+                    | "response.audio.transcript.delta"
+                    | "response.audio.transcript.done"
+                        if self.private_blocks.contains(&idx)
+                            && (id.is_some() || v["output_index"].is_number()) => {}
                     "response.output_text.delta"
                     | "response.refusal.delta"
                     | "response.audio.transcript.delta" => {
@@ -588,10 +641,13 @@ impl Reply {
                     "response.output_text.done" => self.response_text(part, s(&v["text"]), true)?,
                     "response.refusal.done" => self.response_text(part, s(&v["refusal"]), true)?,
                     "response.output_item.done" if v["item"]["type"] == "message" => {
-                        for (index, content) in arr(&v["item"]["content"]).iter().enumerate() {
+                        let parts = arr(&v["item"]["content"]);
+                        for (index, content) in parts.iter().enumerate() {
                             self.media |= media_part(content);
                             if let Some(text) = public_part(content) {
-                                self.response_text((idx, index), &text, true)?;
+                                if parts.len() != 1 || !self.combined_text(Some(idx), &text)? {
+                                    self.response_text((idx, index), &text, true)?;
+                                }
                             }
                         }
                     }
@@ -628,10 +684,22 @@ impl Reply {
             "anthropic" => {
                 let idx = v["index"].as_u64().unwrap_or(0) as usize;
                 match s(&v["type"]) {
-                    "content_block_start" => self.block(idx, &v["content_block"]),
+                    "content_block_start" => {
+                        let block = &v["content_block"];
+                        if matches!(s(&block["type"]), "thinking" | "redacted_thinking") {
+                            self.private_blocks.insert(idx);
+                            self.reasoning_slots.insert(idx, self.continuation.len());
+                        } else {
+                            self.private_blocks.remove(&idx);
+                            self.reasoning_slots.remove(&idx);
+                        }
+                        self.block(idx, block);
+                    }
                     "content_block_delta" => {
                         let d = &v["delta"];
                         match s(&d["type"]) {
+                            "text_delta" | "input_json_delta"
+                                if self.private_blocks.contains(&idx) => {}
                             "text_delta" => self.text(s(&d["text"])),
                             "input_json_delta" => {
                                 let c = self.calls.entry(idx).or_default();
@@ -641,7 +709,11 @@ impl Reply {
                                 c.args += s(&d["partial_json"])
                             }
                             "thinking_delta" | "signature_delta" => {
-                                if let Some(b) = self.continuation.last_mut() {
+                                if let Some(b) = self
+                                    .reasoning_slots
+                                    .get(&idx)
+                                    .and_then(|&slot| self.continuation.get_mut(slot))
+                                {
                                     let k = if d["type"] == "thinking_delta" {
                                         "thinking"
                                     } else {
@@ -678,8 +750,20 @@ impl Reply {
                             ),
                             "模型达到输出上限或暂停"
                         );
+                        // A gateway may send a full message after deltas. Reconcile
+                        // that snapshot without replaying text or signed thinking.
+                        let mut snapshot = Self::default();
                         for (i, b) in arr(&v["content"]).iter().enumerate() {
-                            self.block(i, b)
+                            snapshot.block(i, b)
+                        }
+                        if snapshot.text.starts_with(&self.text) {
+                            self.text = snapshot.text;
+                            self.filter = snapshot.filter;
+                        }
+                        self.calls.extend(snapshot.calls);
+                        self.media |= snapshot.media;
+                        if !snapshot.continuation.is_empty() {
+                            self.continuation = snapshot.continuation;
                         }
                         self.done = true
                     }
@@ -774,7 +858,10 @@ impl Reply {
                     },
                 );
             }
-            "thinking" | "redacted_thinking" => self.continuation.push(b.clone()),
+            "thinking" | "redacted_thinking" => {
+                self.thinking = true;
+                self.continuation.push(b.clone());
+            }
             _ => {}
         }
     }
@@ -846,6 +933,12 @@ impl Reply {
                 }
             }
         }
+        if snapshot.len() == 1
+            && self.response_parts.len() > 1
+            && self.combined_text(None, &snapshot[0].1)?
+        {
+            snapshot.clear();
+        }
         if snapshot.len() == self.response_parts.len()
             && snapshot
                 .iter()
@@ -861,17 +954,7 @@ impl Reply {
         }
         let combined = s(&v["output_text"]);
         if !combined.is_empty() {
-            let mut rest = Some(combined);
-            for part in self.response_parts.values() {
-                rest = rest.and_then(|s| s.strip_prefix(part.as_str()));
-            }
-            if let Some(suffix) = rest.filter(|s| !s.is_empty()) {
-                let key = self
-                    .response_parts
-                    .last_key_value()
-                    .map_or((0, 0), |(k, _)| *k);
-                self.response_text(key, suffix, false)?;
-            }
+            self.combined_text(None, combined)?;
         }
         self.settle_parts();
         let parsed = &v["output_parsed"];
@@ -1344,6 +1427,53 @@ mod tests {
         assert_eq!(visible_text("1 <"), "1 <");
         assert_eq!(visible_text("1 <think>hidden<"), "1 ");
     }
+    #[test]
+    fn mislabeled_private_blocks_do_not_enter_visible_deltas_or_summaries() {
+        let mut responses = Reply::default();
+        for frame in [
+            json!({"type":"response.output_item.added","item":{"type":"reasoning","id":"r"}}),
+            json!({"type":"response.output_text.delta","item_id":"r","delta":"private"}),
+            json!({"type":"response.content_part.done","item_id":"r","part":{"type":"text","text":"private"}}),
+            json!({"type":"response.reasoning_summary_text.delta","item_id":"r","delta":"已核对"}),
+            json!({"type":"response.output_text.delta","item_id":"msg","delta":"完成"}),
+            json!({"type":"response.completed","response":{"status":"completed"}}),
+        ] {
+            responses.frame("responses", &frame).unwrap();
+            assert!(!responses.text.contains("private"));
+        }
+        assert_eq!(responses.public_summary(), Some("已核对"));
+        assert_eq!(responses.text, "完成");
+
+        let mut anthropic = Reply::default();
+        for frame in [
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"private"}}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":"公"}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"开"}}),
+            json!({"type":"message","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"公开进度"}]}),
+        ] {
+            anthropic.frame("anthropic", &frame).unwrap();
+            assert!(!anthropic.text.contains("private"));
+        }
+        assert_eq!(anthropic.text, "公开进度");
+        assert_eq!(anthropic.public_summary(), None);
+        assert_eq!(anthropic.continuation.len(), 1);
+    }
+
+    #[test]
+    fn flattened_completion_extends_the_last_streamed_part_once() {
+        let mut reply = Reply::default();
+        for event in [
+            json!({"type":"response.output_text.delta","content_index":0,"delta":"任"}),
+            json!({"type":"response.output_text.delta","content_index":1,"delta":"务"}),
+            json!({"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":"任务完"}]}}),
+            json!({"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"任务完成"}]}],"output_text":"任务完成"}}),
+        ] {
+            reply.frame("responses", &event).unwrap();
+        }
+        assert_eq!(reply.text, "任务完成");
+    }
+
     #[test]
     fn summaries_are_public_only_bounded_and_deduplicated() {
         let mut reply = Reply::default();

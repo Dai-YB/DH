@@ -2,6 +2,7 @@
 use crate::store::Model;
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 #[derive(Default)]
@@ -89,15 +90,232 @@ pub fn record(db: &Connection, sid: &str, model: &Model, usage: &Usage, ms: i64)
     Ok(())
 }
 
-pub fn summary(db: &Connection) -> Result<Value> {
-    let mut stmt = db.prepare("SELECT day,sum(tokens),sum(reported),sum(requests) FROM model_usage GROUP BY day ORDER BY day")?;
-    let days = stmt.query_map([], |r| Ok(json!({"day":r.get::<_,String>(0)?,"tokens":r.get::<_,i64>(1)?,"reported":r.get::<_,i64>(2)?,"requests":r.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut stmt = db.prepare("SELECT day,provider,model,sum(tokens),sum(reported),sum(requests) FROM model_usage WHERE day>=date('now','localtime','-29 days') GROUP BY day,provider,model ORDER BY day,provider,model")?;
-    let models = stmt.query_map([], |r| Ok(json!({"day":r.get::<_,String>(0)?,"provider":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"tokens":r.get::<_,i64>(3)?,"reported":r.get::<_,i64>(4)?,"requests":r.get::<_,i64>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let (today,longest):(String,f64) = db.query_row("SELECT date('now','localtime'),coalesce(max(duration),0) FROM (SELECT max(ended)-min(started) AS duration FROM model_usage GROUP BY sid)", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
-    let cache = db.query_row("SELECT coalesce(sum(cache_hits),0),coalesce(sum(cache_input),0),coalesce(sum(cache_reports),0) FROM model_usage", [], |r| Ok(json!({"hits":r.get::<_,i64>(0)?,"input":r.get::<_,i64>(1)?,"reports":r.get::<_,i64>(2)?})))?;
-    Ok(json!({"today":today,"days":days,"models":models,"longest":longest.round(),"cache":cache}))
+const WEEKS: usize = 53;
+const MONTH: usize = 30;
+
+#[derive(Default, Serialize)]
+struct Totals {
+    tokens: i64,
+    peak: i64,
+    requests: i64,
+    reported: i64,
+    streak: usize,
+    longest_streak: usize,
 }
+
+#[derive(Default)]
+struct Bucket {
+    tokens: i64,
+    active: bool,
+    reported: bool,
+}
+
+impl Bucket {
+    fn add(&mut self, tokens: i64, active: bool, reported: bool) {
+        self.tokens += tokens;
+        self.active |= active;
+        self.reported |= reported;
+    }
+
+    // A day/week with requests but no token report differs from an idle one.
+    fn value(&self) -> Option<i64> {
+        (!self.active || self.reported).then_some(self.tokens)
+    }
+}
+
+#[derive(Default)]
+struct ModelDays {
+    provider: String,
+    model: String,
+    points: [Option<i64>; MONTH],
+}
+
+#[derive(Serialize)]
+struct Series<'a> {
+    provider: &'a str,
+    model: &'a str,
+    points: Vec<i64>,
+    total: i64,
+    other: usize,
+}
+
+#[derive(Serialize)]
+struct Chart<'a> {
+    models: Vec<Series<'a>>,
+    chart_total: i64,
+    chart_peak: i64,
+}
+
+fn chart(groups: &[ModelDays], range: usize) -> Chart<'_> {
+    let start = MONTH - range;
+    let mut ranked = groups
+        .iter()
+        .filter_map(|group| {
+            let points = &group.points[start..];
+            let first = points.iter().position(Option::is_some)?;
+            let total = points.iter().flatten().sum::<i64>();
+            Some((group, total, first))
+        })
+        .collect::<Vec<_>>();
+    // Preserve the original first-seen tie order independently for each range.
+    // The SQL input is already ordered by provider and model.
+    ranked.sort_by_key(|&(_, total, first)| (std::cmp::Reverse(total), first));
+    let keep = if ranked.len() > 8 { 7 } else { ranked.len() };
+    let mut models = Vec::with_capacity(ranked.len().min(8));
+    for &(group, total, _) in &ranked[..keep] {
+        models.push(Series {
+            provider: &group.provider,
+            model: &group.model,
+            points: group.points[start..]
+                .iter()
+                .map(|p| p.unwrap_or_default())
+                .collect(),
+            total,
+            other: 0,
+        });
+    }
+    if keep < ranked.len() {
+        let mut points = vec![0; range];
+        for (group, _, _) in &ranked[keep..] {
+            for (sum, point) in points.iter_mut().zip(&group.points[start..]) {
+                *sum += point.unwrap_or_default();
+            }
+        }
+        models.push(Series {
+            provider: "",
+            model: "",
+            total: points.iter().sum(),
+            points,
+            other: ranked.len() - keep,
+        });
+    }
+    Chart {
+        chart_total: models.iter().map(|m| m.total).sum(),
+        chart_peak: models
+            .iter()
+            .flat_map(|m| m.points.iter())
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .max(1),
+        models,
+    }
+}
+
+fn trends(db: &Connection, today: &str) -> Result<Vec<ModelDays>> {
+    // The leading day key limits this scan to the plotted month. Keep provider
+    // and model separate even if their displayed labels contain slashes.
+    let mut stmt = db.prepare(
+        "SELECT provider,model,CAST(julianday(?1)-julianday(day) AS INTEGER),sum(tokens)
+         FROM model_usage WHERE day BETWEEN date(?1,'-29 days') AND ?1
+         GROUP BY provider,model,day HAVING sum(reported)>0
+         ORDER BY provider,model,day",
+    )?;
+    let mut rows = stmt.query([today])?;
+    let mut groups: Vec<ModelDays> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let provider = row.get_ref(0)?.as_str()?;
+        let model = row.get_ref(1)?.as_str()?;
+        let Some(age) = row.get::<_, Option<usize>>(2)?.filter(|age| *age < MONTH) else {
+            continue;
+        };
+        if groups
+            .last()
+            .is_none_or(|g| g.provider != provider || g.model != model)
+        {
+            groups.push(ModelDays {
+                provider: provider.into(),
+                model: model.into(),
+                ..Default::default()
+            });
+        }
+        groups.last_mut().unwrap().points[MONTH - 1 - age] = Some(row.get(3)?);
+    }
+    Ok(groups)
+}
+
+pub fn summary(db: &Connection) -> Result<Value> {
+    let (today,longest):(String,f64) = db.query_row("SELECT date('now','localtime'),coalesce(max(duration),0) FROM (SELECT max(ended)-min(started) AS duration FROM model_usage GROUP BY sid)", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
+    summarize(db, &today, longest.round())
+}
+
+fn summarize(db: &Connection, today: &str, longest: f64) -> Result<Value> {
+    // Resolve local today once. Differences between ISO calendar dates do not
+    // move by an hour at DST boundaries. The heatmap starts on Monday.
+    let weekday: usize = db.query_row(
+        "SELECT (CAST(strftime('%w',?1) AS INTEGER)+6)%7",
+        [today],
+        |r| r.get(0),
+    )?;
+    let count = (WEEKS - 1) * 7 + weekday + 1;
+    let mut totals = Totals::default();
+    let (mut hits, mut input, mut reports) = (0_i64, 0_i64, 0_i64);
+    let mut days = Vec::new();
+    let mut weeks: [Bucket; WEEKS] = std::array::from_fn(|_| Bucket::default());
+    let mut previous = None;
+    let mut peaks = [1_i64; 3];
+    // One scan in primary-key order for lifetime metrics, cache and activity.
+    let mut stmt = db.prepare(
+        "SELECT CAST(julianday(?1)-julianday(day) AS INTEGER),sum(tokens),sum(reported),
+                sum(requests),sum(cache_hits),sum(cache_input),sum(cache_reports)
+         FROM model_usage GROUP BY day ORDER BY day",
+    )?;
+    let mut rows = stmt.query([today])?;
+    while let Some(row) = rows.next()? {
+        let age: Option<i64> = row.get(0)?;
+        let tokens: i64 = row.get(1)?;
+        let reported: i64 = row.get(2)?;
+        let requests: i64 = row.get(3)?;
+        totals.tokens += tokens;
+        totals.peak = totals.peak.max(tokens);
+        totals.requests += requests;
+        totals.reported += reported;
+        hits += row.get::<_, i64>(4)?;
+        input += row.get::<_, i64>(5)?;
+        reports += row.get::<_, i64>(6)?;
+        let Some(age) = age else { continue };
+        totals.streak = if previous == Some(age + 1) {
+            totals.streak + 1
+        } else {
+            1
+        };
+        totals.longest_streak = totals.longest_streak.max(totals.streak);
+        previous = Some(age);
+        if (0..count as i64).contains(&age) {
+            let index = count - 1 - age as usize;
+            days.push(
+                json!({"index":index,"tokens":tokens,"reported":reported,"requests":requests}),
+            );
+            peaks[0] = peaks[0].max(tokens);
+            weeks[index / 7].add(tokens, requests > 0, reported > 0);
+        }
+    }
+    if previous.is_some_and(|age| age > 1) {
+        totals.streak = 0;
+    }
+    let mut cumulative = Bucket::default();
+    let weeks = weeks
+        .iter()
+        .map(|w| {
+            cumulative.add(w.tokens, w.active, w.reported);
+            peaks[1] = peaks[1].max(w.tokens);
+            peaks[2] = peaks[2].max(cumulative.tokens);
+            [w.value(), cumulative.value()]
+        })
+        .collect::<Vec<_>>();
+    let groups = trends(db, today)?;
+    let month = chart(&groups, MONTH);
+    Ok(json!({
+        "today":today,"longest":longest,"totals":totals,
+        "cache":{"hits":hits,"input":input,"reports":reports},
+        "count":count,"days":days,"weeks":weeks,"peaks":peaks,
+        "models":month.models,"chart_total":month.chart_total,"chart_peak":month.chart_peak,
+        "recent":chart(&groups,7)
+    }))
+}
+
+#[cfg(test)]
+mod dashboard_tests;
 
 #[cfg(test)]
 mod tests {

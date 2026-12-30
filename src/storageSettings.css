@@ -1,0 +1,95 @@
+.config .setting-row:has(.storage-manage) > .row {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.storage-manage[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+#storage-panel {
+  margin: 0.8rem 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  min-width: 0;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+#storage-panel .storage-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+#storage-panel label,
+#storage-panel strong {
+  font-weight: 550;
+}
+#storage-panel select {
+  flex: 1 1 13rem;
+  min-width: min(100%, 10rem);
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+#storage-panel p,
+#storage-panel small,
+#storage-panel code {
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+#storage-panel p {
+  margin: 0.55rem 0 0;
+}
+#storage-panel p:not(.danger),
+#storage-panel small,
+#storage-panel code {
+  color: var(--secondary);
+}
+#storage-panel p[role="status"] {
+  color: var(--accent);
+}
+#storage-panel code,
+#storage-panel pre {
+  display: block;
+  font-family: var(--mono);
+  user-select: text;
+}
+#storage-panel .storage-file,
+#storage-panel pre {
+  margin: 0.75rem 0;
+  background: var(--soft);
+  border-radius: 0.65rem;
+  padding: 0.65rem 0.8rem;
+}
+#storage-panel pre {
+  max-height: min(32vh, 18rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--code-size, 13px);
+  line-height: 1.55;
+}
+#storage-panel .storage-preview small,
+#storage-panel .storage-directory > div {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+#storage-panel .storage-directory {
+  border-top: 1px solid var(--line);
+  padding-top: 0.75rem;
+  margin-top: 0.75rem;
+}
+#storage-panel .storage-directory code {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#storage-panel .storage-directory button:not(.pill) {
+  width: 2.25rem;
+  height: 2.25rem;
+  color: var(--secondary);
+}
+.compact .config .setting-row:has(.storage-manage) > .row {
+  max-width: 100%;
+  justify-content: flex-start;
+}

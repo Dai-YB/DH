@@ -105,8 +105,7 @@ function Test-DH($exe, $channel, $p = $null, [switch]$ReplacePortable, [switch]$
         Invoke-Control $win '帮助'
         Invoke-Control $win '关于 DH'
         $null = Find-Control $win "$channel · $v"
-        if (!$env:DH_UPDATE_REPO) { $null = Find-Control $win '此版本尚未配置 GitHub 更新源，不会自动联网。' }
-        else { $null = Find-Control $win '检查更新' }
+        if ($env:DH_UPDATE_REPO) { $null = Find-Control $win '检查更新' }
         Write-Host "PASS: DH $channel $v, desktop controls and update status"
         if ($CheckWorkspace) {
             Invoke-Control $win '关闭弹窗'
@@ -123,7 +122,6 @@ function Test-DH($exe, $channel, $p = $null, [switch]$ReplacePortable, [switch]$
             $null = Find-Control $win '新聊天默认权限'
             foreach ($pref in @(
                 @{Name='Windows 系统沙箱'; Default='Off'; Saved='On'},
-                @{Name='显示任务清单'; Default='On'; Saved='Off'; Page='子智能体'}
             )) {
                 if ($pref.Page) { Invoke-Control $win $pref.Page }
                 $setting = $pref.Name
@@ -150,7 +148,7 @@ function Test-DH($exe, $channel, $p = $null, [switch]$ReplacePortable, [switch]$
                     }
                 }
             }
-            Write-Host 'PASS: packaged sandbox and task list switches match the expected profile state'
+            Write-Host 'PASS: packaged sandbox switch match the expected profile state'
             Invoke-Control $win '外观'
             Invoke-Control $win '深色'
             Invoke-Control $win '个性化'
@@ -218,9 +216,10 @@ function Test-DH($exe, $channel, $p = $null, [switch]$ReplacePortable, [switch]$
             $null = Find-Control $win '∞'
             Write-Host 'PASS: installed WebView2 loads the math formatter and exposes rendered MathML'
             Invoke-Control $win '分享对话'
-            Invoke-Control $win '编辑副本'
-            $share = Find-Control $win '分享副本' -EditField
-            $copy = $share.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+            $null = Find-Control $win '分享链接'
+            $null = Find-Control $win '保存 Markdown'
+            $share = Find-Control $win '完整对话预览'
+            $copy = ($share.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join "`n"
             if ($copy -notmatch 'Fixture answer' -or $copy -notmatch 'Later message' -or $copy -match 'DH fixture instructions') { throw 'Share preview is incorrect' }
             Invoke-Control $win '关闭弹窗'
             Write-Host 'PASS: actual turn index and local share preview without personalized instructions'
@@ -357,8 +356,7 @@ const config = JSON.parse(db.prepare('SELECT data FROM config WHERE id=1').get()
 assert.equal(config.theme, 'dark');
 assert.equal(config.prefs.retries, 10);
 assert.equal(config.prefs.sandbox, true);
-assert.equal(config.prefs.show_todos, false);
-console.log('PASS: sandbox opt-in and hidden task list survive reinstall');
+console.log('PASS: sandbox opt-in survives reinstall');
 assert.equal(config.prefs.ui_size, 14);
 assert.equal(config.prefs.appearance.content_size, 14);
 assert.equal(config.prefs.code_size, 13);

@@ -210,6 +210,20 @@ pub async fn read(p: &Project, path: &str) -> Result<Option<String>> {
             desktop::remote(p, "read", path, None, None).await?,
         )?);
     }
+    read_local_text(p, path, MAX_FILE).await
+}
+
+// Only the explicit workflow loader gets a larger local byte budget. The
+// general read tool, remote transport and optimistic-write checks keep MAX_FILE.
+pub(crate) async fn read_workflow(p: &Project, path: &str) -> Result<Option<String>> {
+    if p.host.is_empty() {
+        read_local_text(p, path, crate::flows::MAX_SOURCE as u64).await
+    } else {
+        read(p, path).await
+    }
+}
+
+async fn read_local_text(p: &Project, path: &str, limit: u64) -> Result<Option<String>> {
     let file = local(p, path).await?;
     if !fs::try_exists(&file).await? {
         return Ok(None);
@@ -217,8 +231,9 @@ pub async fn read(p: &Project, path: &str) -> Result<Option<String>> {
     let opened = fs::File::open(file).await?;
     let meta = opened.metadata().await?;
     ensure!(
-        meta.is_file() && meta.len() <= MAX_FILE,
-        "仅支持 1 MiB 内的 UTF-8 文本"
+        meta.is_file() && meta.len() <= limit,
+        "仅支持 {} MiB 内的 UTF-8 文本",
+        limit / (1024 * 1024)
     );
     #[cfg(windows)]
     let (opened, links) = {
@@ -230,9 +245,9 @@ pub async fn read(p: &Project, path: &str) -> Result<Option<String>> {
     let links = std::os::unix::fs::MetadataExt::nlink(&meta);
     ensure!(links == 1, "不允许访问多重硬链接文件");
     let mut text = String::new();
-    opened.take(MAX_FILE + 1).read_to_string(&mut text).await?;
+    opened.take(limit + 1).read_to_string(&mut text).await?;
     ensure!(
-        text.len() <= MAX_FILE as usize && !text.contains('\0'),
+        text.len() <= limit as usize && !text.contains('\0'),
         "不支持二进制或超大文件"
     );
     Ok(Some(text))

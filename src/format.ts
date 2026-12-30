@@ -36,18 +36,26 @@ function pump() {
     finish();
   };
   try {
+    const cold = !worker;
     const w = (worker ??= new Worker(
       new URL("./format.worker.ts", import.meta.url),
       { type: "module" },
     ));
     w.onmessage = (event) => {
-      if (worker === w) finish(event.data);
+      if (worker !== w) return;
+      if (event.data?.ready === true) {
+        // Loading the worker bundle should not consume the parsing budget.
+        clearTimeout(timer);
+        timer = window.setTimeout(fail, 2000);
+        return;
+      }
+      finish(event.data);
     };
     w.onerror = (event) => {
       event.preventDefault();
       if (worker === w) fail();
     };
-    timer = window.setTimeout(fail, 2000);
+    timer = window.setTimeout(fail, cold ? 8000 : 2000);
     w.postMessage({
       text: task.text,
       language: task.language,

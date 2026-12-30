@@ -1,10 +1,11 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
-import { cfg } from "./state";
+import { cfg, defaultAppearance } from "./state";
 
+const defaults = defaultAppearance();
 export const presets = {
   DH: {
-    light: ["#ffffff", "#202123"],
-    dark: ["#222325", "#f3f3f3"],
+    light: defaults.light,
+    dark: defaults.dark,
     accent: "dh",
   },
   极简: {
@@ -76,11 +77,12 @@ export function useAppearance() {
     const colors = a[palette()];
     const [paper, fg] = high
       ? dark()
-        ? ["#101010", "#ffffff"]
-        : ["#ffffff", "#121212"]
+        ? ["#000000", "#ffffff"]
+        : ["#ffffff", "#000000"]
       : colors;
     const accent = accentColor(a.accent);
     root.dataset.theme = cfg.theme;
+    root.dataset.palette = palette();
     root.dataset.codeTheme = prefs.code_theme;
     root.classList.toggle("wrap-code", prefs.wrap_code);
     root.classList.toggle("line-numbers", prefs.line_numbers);
@@ -92,6 +94,15 @@ export function useAppearance() {
     root.classList.toggle("high-contrast", high);
     const mix = (n: number) =>
       `color-mix(in srgb, var(--fg) ${n}%, var(--paper))`;
+    // Low-contrast custom palettes need more foreground than the default
+    // black/white theme to keep secondary text legible.
+    const fullRange = contrast(presets.DH[palette()]) - 4.5;
+    const strength = Math.max(
+      0,
+      Math.min(1, (contrast([paper, fg]) - 4.5) / fullRange),
+    );
+    const textTone = (weight: number) =>
+      mix(Math.round(100 - (100 - weight) * strength));
     const props = {
       "ui-size": `${prefs.ui_size}px`,
       "code-size": `${prefs.code_size}px`,
@@ -99,26 +110,25 @@ export function useAppearance() {
       "content-size": `${a.content_size}px`,
       "content-font":
         a.content_font === "system"
-          ? "system-ui"
+          ? "var(--ui-font)"
           : a.content_font === "inherit"
             ? "inherit"
-            : `${a.content_font}, system-ui, sans-serif`,
+            : `${a.content_font}, var(--ui-font)`,
       thread: a.full_width ? "100%" : "748px",
       paper,
       fg,
       accent: contrast([accent, paper]) >= 3 ? accent : fg,
       line: high ? mix(55) : "",
-      muted: mix(high ? 90 : 61),
-      faint: mix(high ? 72 : 48),
-      secondary: mix(high ? 96 : 78),
+      muted: textTone(high ? 90 : dark() ? 58 : 63),
+      faint: textTone(high ? 78 : dark() ? 54 : 60),
+      secondary: textTone(high ? 96 : dark() ? 71 : 76),
       action:
         a.accent === "dh" || high || contrast([accent, paper]) < 4.5
           ? ""
           : accent,
-      soft: colors[0] !== presets.DH[palette()][0] ? mix(4) : "",
     };
     root.style.fontFamily =
-      a.ui_font === "system" ? "" : `${a.ui_font}, system-ui, sans-serif`;
+      a.ui_font === "system" ? "" : `${a.ui_font}, var(--ui-font)`;
     for (const [key, value] of Object.entries(props))
       root.style.setProperty(`--${key}`, value);
   });

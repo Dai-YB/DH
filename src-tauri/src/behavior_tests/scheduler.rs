@@ -38,6 +38,40 @@ async fn automatic_team_uses_project_modules_and_ignores_legacy_size() {
 }
 
 #[tokio::test]
+async fn ordinary_fix_runs_implementation_then_review_without_a_router_call() {
+    let t = Fixture::new().await;
+    let goal = "修复登录超时并补充回归测试";
+    t.core.submit(&t.item(goal)).unwrap();
+    let (first, req) = t.next().await;
+    assert_eq!(states(&t), ["running", "pending"]);
+    assert!(req["tools"].to_string().contains("write_file"));
+    answer(first, "test-evidence").await;
+    let (review, req) = t.next().await;
+    assert!(req["messages"].to_string().contains("test-evidence"));
+    assert!(!req["tools"].to_string().contains("write_file"));
+    answer(review, "checked").await;
+    t.finish().await;
+    assert_eq!(
+        handle(t.core.clone(), "latest_reply", json!({"sid":"s"}))
+            .await
+            .unwrap(),
+        "checked"
+    );
+
+    let mut cfg = settings(&t.core.conn()).unwrap();
+    cfg.prefs.smart_teams = false;
+    configure(&t.core, &json!({"settings":cfg})).unwrap();
+    let mut second = t.item("second");
+    second["body"] = json!(goal);
+    t.core.submit(&second).unwrap();
+    let (solo, req) = t.next().await;
+    let tools = req["tools"].to_string();
+    assert!(!tools.contains("delegate") && !tools.contains("workflow"));
+    answer(solo, "solo").await;
+    t.finish().await;
+}
+
+#[tokio::test]
 async fn explicit_team_hands_off_both_modules() {
     let t = Fixture::new().await;
     let mut cfg = settings(&t.core.conn()).unwrap();
@@ -1189,4 +1223,86 @@ async fn interview_dismissal_stops_and_plan_rejects_writes() {
     t.finish().await;
     assert!(!t.root.path().join("never.txt").exists());
     assert!(t.items().to_string().contains("未开放的工具"));
+}
+
+#[tokio::test]
+async fn workflow_parallel_roots_wait_for_both_before_fan_in() {
+    let t = Fixture::new().await;
+    let mut cfg = settings(&t.core.conn()).unwrap();
+    cfg.child_limit = 2;
+    cfg.models[0].parallel = 2;
+    configure(&t.core, &json!({"settings":cfg})).unwrap();
+    let mut job = t.item("parallel-flow");
+    job["body"] = json!(format!(
+        "/run {}",
+        json!([
+            {"role":"writer","prompt":"first","after":[]},
+            {"role":"analyst","prompt":"second","after":[]},
+            {"role":"summary","prompt":"join","after":[0,1]}
+        ])
+    ));
+    handle(t.core.clone(), "send", job).await.unwrap();
+    let (left, _) = t.next().await;
+    let (right, _) = t.next().await;
+    assert_eq!(states(&t), ["running", "running", "pending"]);
+    answer(left, "left result").await;
+    assert!(timeout(Duration::from_millis(100), t.server.accept())
+        .await
+        .is_err());
+    answer(right, "right result").await;
+    let (join, req) = t.next().await;
+    let prompt = req["messages"].to_string();
+    assert!(prompt.contains("left result") && prompt.contains("right result"));
+    answer(join, "ok").await;
+    t.finish().await;
+    assert_eq!(states(&t), ["done", "done", "done"]);
+}
+
+#[tokio::test]
+async fn long_workflow_has_short_history_and_private_searchable_original() {
+    let t = Fixture::new().await;
+    let source = "请核对文末编号。".to_owned() + &"内容🧩".repeat(110_000) + "末尾编号-531";
+    let body = json!([{"role":"analyst","prompt":source,"after":[]}]).to_string();
+    std::fs::write(t.root.path().join("brief.flow.json"), &body).unwrap();
+    let project = store::project(&t.core.conn(), "p").unwrap();
+    assert!(workspace::read(&project, "brief.flow.json").await.is_err());
+    let mut job = t.item("brief");
+    job["body"] = json!("/run brief.flow.json");
+    handle(t.core.clone(), "send", job).await.unwrap();
+    let (first, req) = t.next().await;
+    assert!(req["tools"].to_string().contains("read_workflow"));
+    assert!(!req["messages"].to_string().contains("末尾编号-531"));
+    let user = t.items()[0].clone();
+    assert!(user["body"].as_str().unwrap().len() < 2048);
+    let original =
+        store::message_part(&t.core.conn(), "s", user["id"].as_i64().unwrap(), None).unwrap();
+    let rows: Value = serde_json::from_str(
+        original
+            .as_str()
+            .unwrap()
+            .strip_prefix("/workflow ")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rows[0]["prompt"], source);
+    assert!(
+        store::message_part(&t.core.conn(), "other", user["id"].as_i64().unwrap(), None).is_err()
+    );
+    std::fs::write(t.root.path().join("brief.flow.json"), "changed").unwrap();
+    tool(first, "read_workflow", json!({"page":1,"query":"末尾编号"})).await;
+    let (second, req) = t.next().await;
+    assert!(req["messages"].to_string().contains("末尾编号-531"));
+    answer(second, "编号已确认").await;
+    t.finish().await;
+    assert_eq!(states(&t), ["done"]);
+    assert!(
+        crate::context::History::load(&t.core.conn(), "s")
+            .unwrap()
+            .tokens()
+            < 1000
+    );
+    assert!(!std::fs::read_dir(t.root.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .any(|entry| entry.file_name().to_string_lossy().starts_with("workflow-")));
 }

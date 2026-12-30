@@ -212,6 +212,41 @@ async fn magpie_catalog_and_routing_group_keep_ids_across_tool_calls() {
     );
 }
 
+#[tokio::test]
+async fn magpie_reconnects_before_delivery_but_does_not_replay_forbidden_requests() {
+    let mut t = Fixture::new().await;
+    let mut cfg = settings(&t.core.conn()).unwrap();
+    cfg.models[0].connector = "magpie".into();
+    cfg.prefs.retries = 2;
+    configure(&t.core, &json!({"settings":cfg})).unwrap();
+    let addr = t.server.local_addr().unwrap();
+    // Keep a spare listener while taking the configured gateway offline.
+    t.server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    t.core.submit(&t.item("offline")).unwrap();
+    t.wait_for(|| {
+        t.core.live("s")["phase"]
+            .as_str()
+            .is_some_and(|p| p.contains("重试 1/2"))
+    })
+    .await;
+    t.server = TcpListener::bind(addr).await.unwrap();
+    let (socket, _) = t.next().await;
+    assert_eq!(t.core.live("s")["phase"], "正在重连 · 1/2");
+    answer(socket, "online").await;
+    t.finish().await;
+    assert_eq!(t.items()[1]["body"], "online");
+    assert_eq!(t.items()[1]["activity"]["retries"], 1);
+
+    t.core.submit(&t.item("forbidden")).unwrap();
+    let (socket, _) = t.next().await;
+    respond(socket, "403 Forbidden", json!({"error":{}})).await;
+    t.finish().await;
+    let items = t.items();
+    assert!(items[3]["body"].as_str().unwrap().contains("HTTP 403"));
+    assert_eq!(items[3]["activity"]["requests"], 1);
+    assert_eq!(items[3]["activity"]["retries"], 0);
+}
+
 #[test]
 fn magpie_requires_explicit_remote_credentials_and_does_not_guess_member() {
     let m = Model {
@@ -418,7 +453,9 @@ async fn share_and_turn_window_stay_in_one_conversation() {
     ] {
         store::insert(&db, "s", "task-not-shared", role, "private-label", body).unwrap();
     }
-    let share = history_export::share(&db, "s", i64::MAX).unwrap();
+    store::insert(&db, "s", "test", "progress", "进度", "公开进度").unwrap();
+    store::insert(&db, "s", "test", "progress", "待写入", "excluded-draft").unwrap();
+    let share = history_export::share(&db, "s", i64::MAX, None).unwrap();
     let text = share.to_string();
     assert!(text.contains("ok 🌱") && text.contains("敏感字段已隐藏"));
     assert!(
@@ -440,13 +477,18 @@ async fn share_and_turn_window_stay_in_one_conversation() {
         store::window(&db, "other", from, true).unwrap()["items"],
         json!([])
     );
-    let page = history_export::share(&db, "s", i64::MAX).unwrap();
-    let older = history_export::share(&db, "s", page["before"].as_i64().unwrap()).unwrap();
-    assert_eq!(page["items"][0]["body"], "20");
+    let full = history_export::share(&db, "s", i64::MAX, None).unwrap();
+    let md = full["text"].as_str().unwrap();
+    assert!(md.contains("最近输入") && md.contains("公开进度") && md.ends_with("219"));
+    assert!(!md.contains("excluded-"));
     assert_eq!(
-        older["items"].as_array().unwrap().last().unwrap()["body"],
-        "19"
+        full["count"].as_u64(),
+        Some(share["count"].as_u64().unwrap() + 220)
     );
+    store::insert(&db, "s", "test", "user", "", "after preview").unwrap();
+    let mut file = Vec::new();
+    history_export::share(&db, "s", full["last"].as_i64().unwrap(), Some(&mut file)).unwrap();
+    assert_eq!(file, md.as_bytes());
 }
 
 #[test]

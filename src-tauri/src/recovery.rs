@@ -153,8 +153,8 @@ pub fn claim(db: &mut Connection, p: &Value) -> Result<Job> {
         body.push_str(&format!("\n\n本次恢复的历史操作记录（仅作参考，先核对实际状态，不要重复已完成或结果未确认的操作）：\n{receipts}"));
     }
     ensure!(
-        body.len() <= 1024 * 1024,
-        "恢复内容超过 1 MiB，请改用手动继续"
+        body.len() <= crate::flows::MAX_SOURCE + 1024 * 1024,
+        "步骤与恢复记录合计超过 17 MiB，请改用手动继续"
     );
     let requested = field(p, "permission")?;
     store::validate_permission(requested)?;
@@ -180,7 +180,7 @@ pub fn claim(db: &mut Connection, p: &Value) -> Result<Job> {
         &new_id,
         "user",
         &format!("恢复第 {idx} 项 · {}", route.label()),
-        &body,
+        &store::short(&body, 600),
     )?;
     tx.execute(
         "UPDATE sessions SET paused=0,updated=unixepoch('subsec')*1000 WHERE id=?",
@@ -188,6 +188,7 @@ pub fn claim(db: &mut Connection, p: &Value) -> Result<Job> {
     )?;
     tx.commit()?;
     Ok(Job {
+        from_phone: false,
         auto_worktrees,
         language_servers: false,
         scope: String::new(),

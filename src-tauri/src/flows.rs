@@ -9,7 +9,46 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
-pub const MAX_SOURCE: usize = 256 * 1024;
+mod document;
+pub(crate) use document::Document;
+
+// A byte ceiling for one admission, including escaped JSON. No per-step text limit.
+pub const MAX_SOURCE: usize = 16 * 1024 * 1024;
+pub const MAX_MESSAGE: usize = MAX_SOURCE + "/workflow ".len();
+
+pub fn check_message(body: &str) -> Result<()> {
+    ensure!(!body.trim().is_empty(), "消息为空");
+    if let Some(raw) = body.strip_prefix("/workflow ") {
+        ensure!(
+            raw.len() <= MAX_SOURCE,
+            "单次工作流超过 16 MiB，请拆分为多次执行"
+        );
+    } else {
+        ensure!(body.len() <= 1024 * 1024, "消息超过 1 MiB");
+    }
+    Ok(())
+}
+
+// Keep exact source in messages.body for copy, edit, forks and recovery. The history
+// projection contains only the beginning of long assignments and the original DAG.
+pub fn preview_activity(body: &str) -> Option<Value> {
+    let raw = body.strip_prefix("/workflow ")?;
+    if raw.len() <= 600 {
+        return None;
+    }
+    let mut steps: Vec<Step> = serde_json::from_str(raw).ok()?;
+    let mut shortened = false;
+    for step in &mut steps {
+        if step.prompt.chars().nth(600).is_some() {
+            step.prompt = store::short(&step.prompt, 180) + "（长文本，复制或编辑可查看全文）";
+            shortened = true;
+        }
+    }
+    if !shortened {
+        return None;
+    }
+    Some(json!({"workflow_preview": format!("/workflow {}", serde_json::to_string(&steps).ok()?)}))
+}
 
 pub fn role(text: &str) -> Option<&'static str> {
     Some(match text.trim() {
@@ -52,7 +91,7 @@ fn decode(raw: &str) -> Result<Vec<Step>> {
     let raw = raw.trim().trim_start_matches('\u{feff}').trim();
     ensure!(
         !raw.is_empty() && raw.len() <= MAX_SOURCE,
-        "工作流为空或超过 256 KiB"
+        "工作流为空或超过 16 MiB"
     );
     let raw = if let Some(fence) = raw.strip_prefix("```") {
         let (_, body) = fence.split_once('\n').context("工作流代码块不完整")?;
@@ -77,6 +116,7 @@ fn decode(raw: &str) -> Result<Vec<Step>> {
         let rows = doc
             .as_array_mut()
             .context("需要 JSON 数组或含 steps 的对象")?;
+        ensure!(rows.len() <= 12, "工作流最多 12 步");
         for (i, row) in rows.iter_mut().enumerate() {
             if i > 0 && row.is_object() && row.get("after").is_none() {
                 row["after"] = json!([i - 1]);
@@ -90,6 +130,7 @@ fn decode(raw: &str) -> Result<Vec<Step>> {
             if s.is_empty() || s.starts_with('#') {
                 continue;
             }
+            ensure!(steps.len() < 12, "工作流最多 12 步");
             let s = s.strip_prefix("- ").unwrap_or(s);
             let mut step = line(s).with_context(|| format!("第 {} 行格式不正确", i + 1))?;
             if !steps.is_empty() {
@@ -151,7 +192,7 @@ fn expand(cfg: &store::Settings, pid: &str, command: &str) -> Result<Vec<Step>> 
             .saturating_add(count.saturating_mul(arg.len()));
         remaining = remaining
             .checked_sub(size)
-            .context("替换参数后工作流超过 256 KiB")?;
+            .context("替换参数后工作流超过 16 MiB")?;
         if count > 0 {
             step.prompt = step.prompt.replace(INPUT, arg);
         }
@@ -197,11 +238,11 @@ async fn from_project(project: &Project, raw: &str) -> Result<Vec<Step>> {
     let mut all = Vec::new();
     let mut bytes = 0;
     for file in files {
-        let raw = workspace::read(project, &file)
+        let raw = workspace::read_workflow(project, &file)
             .await?
             .with_context(|| format!("工作流文件不存在：{file}"))?;
         bytes += raw.len();
-        ensure!(bytes <= MAX_SOURCE, "工作流文件合计超过 256 KiB");
+        ensure!(bytes <= MAX_SOURCE, "工作流文件合计超过 16 MiB");
         let mut steps = decode(&raw).with_context(|| format!("请检查 {file}"))?;
         let base = all.len();
         ensure!(base + steps.len() <= 12, "工作流合计超过 12 步");
@@ -228,6 +269,7 @@ pub async fn preview(core: &Core, p: &Value, raw: &str) -> Result<Vec<Step>> {
         _ => raw,
     };
     let pid = field(p, "project")?;
+    ensure!(input.len() <= MAX_SOURCE, "工作流超过 16 MiB");
     let steps = if let Some(name) = input.strip_prefix(':') {
         expand(&store::settings(&core.conn())?, pid, name)?
     } else if input.starts_with(['[', '{', '#'])
@@ -289,7 +331,7 @@ pub async fn prepare(core: &Core, p: &mut Value) -> Result<()> {
             };
             p["body"] = json!(format!("{mode} {arg}"));
         }
-        "/check" | "/crew" | "/board" | "/cancel" | "/tell" | "/todo" | "/commands" | "/stats"
+        "/check" | "/crew" | "/board" | "/cancel" | "/tell" | "/commands" | "/stats"
         | "/compress" | "/models" | "/sessions" => {
             anyhow::bail!("本地命令不能作为模型任务保存，请在输入栏单独使用")
         }

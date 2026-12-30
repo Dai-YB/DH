@@ -1,0 +1,168 @@
+/* Reply bodies only. The stream also contains activity and reasoning rows,
+   so select the Markdown root by its immediate parent, never by .stream alone. */
+.chat
+  .thread
+  :is(.message.assistant, .reply-section, .stream-content)
+  > .markdown,
+.chat .thread :is(.reply-section, .stream-content) > .plain,
+.chat .thread :is(.reply-section, .stream-content) {
+  font-family: var(--content-font, inherit);
+  font-size: var(--content-size, 15px);
+  line-height: clamp(1.55em, 1em + 10px, 1.75em);
+  letter-spacing: 0.01em;
+  line-break: strict;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat
+  .thread
+  :is(.message.assistant, .reply-section, .stream-content)
+  > .markdown {
+  --reply-gap: 0.9em;
+  --reply-rule: color-mix(in srgb, var(--fg) 13%, var(--paper));
+  --reply-tint: color-mix(in srgb, var(--fg) 5%, var(--paper));
+  min-width: 0;
+
+  & p {
+    margin-block: var(--reply-gap);
+  }
+  & :is(h1, h2, h3, h4, h5, h6) {
+    font-weight: 650;
+    letter-spacing: 0;
+    line-height: 1.42;
+    margin-block: 1.3em 0.55em;
+  }
+  & h1 {
+    font-size: calc(1em + 7px);
+  }
+  & h2 {
+    font-size: calc(1em + 5px);
+  }
+  & h3 {
+    font-size: calc(1em + 3px);
+  }
+  & :is(h4, h5, h6) {
+    margin-block: 1em 0.36em;
+  }
+  & :is(h1, h2, h3, h4, h5, h6) :is(strong, b) {
+    font-weight: inherit;
+  }
+  & :is(h1, h2, h3, h4, h5, h6) + :is(p, ol, ul, blockquote) {
+    margin-block-start: 0;
+  }
+  & hr {
+    margin-block: 1.5em;
+  }
+
+  & :is(ol, ul) {
+    margin-block: 0.72em;
+  }
+  & ol {
+    padding-inline-start: 1.9em;
+  }
+  & li + li {
+    margin-block-start: 0.35em;
+  }
+  & li > p {
+    margin-block: 0.48em;
+  }
+  & li > :is(ol, ul) {
+    margin-block: 0.28em 0.1em;
+  }
+  & li::marker {
+    color: var(--secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  & blockquote {
+    color: var(--secondary);
+    padding-inline-start: 1em;
+    margin-block: var(--reply-gap);
+  }
+  & blockquote::before {
+    width: 0.2em;
+    background: color-mix(in srgb, var(--fg) 23%, var(--paper));
+  }
+
+  /* Leave the customized Latin/CJK family and block size on the code axis.
+     Prose tracking and CJK line-break rules must not change indentation. */
+  & :is(code, kbd, pre, .code-bar, .katex) {
+    letter-spacing: normal;
+    line-break: auto;
+    text-autospace: no-autospace;
+  }
+  & :is(:not(pre) > code, kbd) {
+    font-size: clamp(0.84em, var(--code-size, 13px), 0.98em);
+    line-height: 1.35;
+    padding: 0.09em 0.36em;
+    border-radius: 0.35em;
+    background: color-mix(in srgb, var(--fg) 7%, var(--paper));
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  & :is(.code-frame, pre) {
+    margin-block: 1em;
+    border-radius: 0.86em;
+  }
+  & .code-bar {
+    padding: 0.46em 0.65em 0.46em 1.1em;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+    font-size: 0.9em;
+    line-height: 1.4;
+  }
+  & .code-bar > span {
+    overflow-wrap: anywhere;
+  }
+  & .code-bar > span svg {
+    flex: none;
+  }
+  & pre {
+    padding: 0.9em 1.15em;
+    overflow: auto;
+    overscroll-behavior-inline: contain;
+  }
+  & .code-frame pre {
+    margin: 0;
+    border-radius: 0;
+  }
+  & pre code {
+    line-height: 1.6;
+  }
+
+  & .table-frame {
+    min-width: 0;
+    margin-block: 1.3em;
+  }
+  & .table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    border: 1px solid var(--reply-rule);
+    border-radius: 0.72em;
+  }
+  & table {
+    font-size: 0.94em;
+    line-height: 1.58;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: normal;
+  }
+  & :is(th, td) {
+    padding: 0.64em 0.86em;
+    min-width: 5.5em;
+    overflow-wrap: anywhere;
+  }
+  & th {
+    color: var(--fg);
+    background: var(--reply-tint);
+    border-bottom-color: var(--reply-rule);
+  }
+
+  & > :first-child,
+  & :is(li, blockquote) > :first-child {
+    margin-block-start: 0;
+  }
+  & > :last-child,
+  & :is(li, blockquote) > :last-child {
+    margin-block-end: 0;
+  }
+}

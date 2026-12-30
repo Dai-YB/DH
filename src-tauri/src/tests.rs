@@ -29,9 +29,9 @@ fn desktop_font_defaults_migrate_only_once() {
         )
     };
     let mut db = store::open(&path).unwrap();
-    assert_eq!(sizes(&db), (14, 14, 13));
+    assert_eq!(sizes(&db), (14, 15, 13));
     for (version, ui, content, expected) in [
-        (0, 15, 16, (14, 14, 17)),
+        (0, 15, 16, (14, 15, 17)),
         (0, 14, 14, (14, 14, 17)),
         (1, 14, 14, (14, 14, 17)),
         (1, 15, 16, (15, 16, 17)),
@@ -41,7 +41,9 @@ fn desktop_font_defaults_migrate_only_once() {
         (3, 14, 14, (14, 14, 17)),
         (3, 14, 16, (14, 16, 17)),
         (4, 14, 14, (14, 14, 17)),
-        (4, 13, 13, (14, 14, 17)),
+        (4, 13, 13, (14, 15, 17)),
+        (5, 14, 14, (14, 15, 17)),
+        (6, 14, 14, (14, 14, 17)),
         (4, 13, 16, (13, 16, 17)),
         (5, 13, 13, (13, 13, 17)),
         (2, 13, 18, (13, 18, 17)),
@@ -420,19 +422,48 @@ fn bounded_history() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn window_actions_reject_invalid_scope_and_payload_before_automation() {
+    for (action, button, text) in [
+        ("press", "Yes", "extra"),
+        ("press", "", ""),
+        ("fill", "Name", "line\nbreak"),
+        ("scroll", "Document", "left"),
+        ("buttons", "unexpected", ""),
+        ("fields", "", "unexpected"),
+    ] {
+        let error = workspace::window_action(action, button, text, Value::Null)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "不支持此操作");
+    }
+    let own = json!({"pid":std::process::id(),"window":1,"title":"fixture","born":"1"});
+    for target in [Value::Null, own] {
+        let error = workspace::window_action("buttons", "", "", target)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("授权窗口标识无效"));
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn approved_window_actions_are_scoped_to_one_fixture() {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::time::{timeout, Duration};
     // Use only the HWND and PID reported by this child; never inspect the user's applications.
     let mut child=tokio::process::Command::new("powershell.exe").creation_flags(0x08000000)
-        .args(["-NoProfile","-NonInteractive","-Command",r#"
+        .args(["-NoProfile","-NonInteractive","-STA","-Command",r#"
         $ErrorActionPreference='Stop'
+        [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
         # WPF provides native Button and Edit automation peers, even without legacy UIA proxies.
         Add-Type -AssemblyName PresentationFramework
         $w=New-Object System.Windows.Window
         $w.Title='DH UIA test'
-        $w.Width=240; $w.Height=120
+        # Do not steal keyboard focus from the user or another test.
+        $w.ShowActivated=$false
+        $w.Width=240; $w.Height=285
+        $w.WindowStartupLocation='CenterScreen'
         $panel=New-Object System.Windows.Controls.StackPanel
         $w.Content=$panel
         $b=New-Object System.Windows.Controls.Button
@@ -445,12 +476,45 @@ async fn approved_window_actions_are_scoped_to_one_fixture() {
         $secret=New-Object System.Windows.Controls.PasswordBox
         [System.Windows.Automation.AutomationProperties]::SetName($secret,'HiddenSecret')
         $null=$panel.Children.Add($secret)
-        $b.Add_Click({if ($edit.Text -eq 'Venue42') {[Console]::WriteLine('pressed')};$w.Close()})
+        foreach ($name in @('Fixed','API Key','禁用输入')) {
+            $field=New-Object System.Windows.Controls.TextBox
+            [System.Windows.Automation.AutomationProperties]::SetName($field,$name)
+            $field.IsReadOnly=$name -eq 'Fixed'
+            $field.IsEnabled=$name -ne '禁用输入'
+            $null=$panel.Children.Add($field)
+        }
+        foreach ($n in 1..2) {
+            $other=New-Object System.Windows.Controls.Button
+            $other.Content='同名操作'
+            $other.Add_Click({[Console]::WriteLine('wrong-button')})
+            $null=$panel.Children.Add($other)
+        }
+        $area=New-Object System.Windows.Controls.ScrollViewer
+        [System.Windows.Automation.AutomationProperties]::SetName($area,'区域')
+        $area.Height=40
+        $inner=New-Object System.Windows.Controls.Border
+        $inner.Height=250
+        $area.Content=$inner
+        $null=$panel.Children.Add($area)
+        $area.Add_ScrollChanged({
+            if ($area.VerticalOffset -gt 0) { [Console]::WriteLine('scrolled') }
+        })
+        # The observer lives in our own fixture. The actual tool never reads a field value.
+        $edit.Add_TextChanged({
+            if ($edit.Text -ceq '会场42') { [Console]::WriteLine('filled') }
+        })
+        $b.Add_Click({
+            if ($edit.Text -ceq '会场42') { [Console]::WriteLine('pressed') }
+            else { [Console]::WriteLine('unexpected-value') }
+            $null=$w.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle,[Action]{$w.Close()})
+        })
+        $w.Add_Closed({$w.Dispatcher.InvokeShutdown()})
         $w.Add_ContentRendered({
             $hwnd=[System.Windows.Interop.WindowInteropHelper]::new($w).Handle
             [Console]::WriteLine((@{pid=$PID;born=(Get-Process -Id $PID).StartTime.Ticks.ToString();window=$hwnd.ToInt64();title=$w.Title}|ConvertTo-Json -Compress))
         })
-        $null=$w.ShowDialog()
+        $w.Show()
+        [System.Windows.Threading.Dispatcher]::Run()
         "#]).kill_on_drop(true).stdout(Stdio::piped()).spawn().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let raw = timeout(Duration::from_secs(15), lines.next_line())
@@ -474,14 +538,40 @@ async fn approved_window_actions_are_scoped_to_one_fixture() {
             .await
             .is_err()
     );
-    workspace::window_action("fill", "Venue", "Venue42", target.clone())
-        .await
-        .unwrap();
+    for (action, label, input, expected) in [
+        ("fill", "Fixed", "ignored", "只读"),
+        ("fill", "API Key", "ignored", "未找到"),
+        ("press", "同名操作", "", "同名控件"),
+    ] {
+        let error = workspace::window_action(action, label, input, target.clone())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains(label));
+    }
+    for (action, label, input, event) in [
+        ("scroll", "区域", "down", "scrolled"),
+        ("fill", "Venue", "会场42", "filled"),
+    ] {
+        workspace::window_action(action, label, input, target.clone())
+            .await
+            .unwrap();
+        // Synchronize on the actual control event, not process exit or a sleep.
+        let observed = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.as_deref(), Some(event));
+    }
     let mut stale = target.clone();
     stale["title"] = json!("stale");
-    assert!(workspace::window_action("press", "Fixture42", "", stale)
+    let error = workspace::window_action("press", "Fixture42", "", stale)
         .await
-        .is_err());
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("授权窗口已关闭或标识发生变化"));
+    assert!(!error.contains("stale"));
     workspace::window_action("press", "Fixture42", "", target)
         .await
         .unwrap();

@@ -809,8 +809,9 @@ dependencies = [
 
 [[package]]
 name = "dh"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
+ "aho-corasick",
  "android-keyring",
  "anyhow",
  "base64 0.22.1",
@@ -818,9 +819,9 @@ dependencies = [
  "dom_query",
  "dunce",
  "eventsource-stream",
+ "flate2",
  "fs2",
  "futures-util",
- "httparse",
  "ignore",
  "keyring",
  "lsp-types",

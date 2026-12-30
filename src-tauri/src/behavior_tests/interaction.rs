@@ -5,7 +5,87 @@ fn tool_call(id: &str, name: &str, args: Value) -> Value {
 }
 
 #[tokio::test]
-async fn sandbox_goal_ask_and_plan_survive_mixed_tool_batches() {
+async fn files_only_without_sandbox_applies_to_main_and_child_tools() {
+    let t = Fixture::new().await;
+    let mut cfg = settings(&t.core.conn()).unwrap();
+    cfg.models[0].limit = 16384;
+    cfg.prefs.files_only = true;
+    cfg.prefs.sandbox = false;
+    configure(&t.core, &json!({"settings":cfg})).unwrap();
+
+    for role in ["", "research", "coder"] {
+        let mut item = t.item(&format!("restricted-{role}"));
+        item["permission"] = json!("full");
+        item["role"] = json!(role);
+        item["files_only"] = json!(false);
+        t.core.submit(&item).unwrap();
+        let (socket, req) = t.next().await;
+        let has = |name: &str| {
+            req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == name)
+        };
+        assert!(has("read_file") && has("list_files"));
+        assert_eq!(has("write_file"), role != "research");
+        for name in [
+            "web_search",
+            "web_fetch",
+            "shell",
+            "git",
+            "mcp",
+            "browser",
+            "computer",
+            "code_intel",
+            "team_read",
+            "save_artifact",
+        ] {
+            assert!(!has(name), "unexpected {name} for role {role}");
+        }
+        answer(socket, "ok").await;
+        t.finish().await;
+    }
+
+    cfg.prefs.files_only = false;
+    configure(&t.core, &json!({"settings":cfg})).unwrap();
+    t.core.submit(&t.item("regular")).unwrap();
+    let (socket, req) = t.next().await;
+    assert!(req["tools"].to_string().contains("web_search"));
+    answer(socket, "ok").await;
+    t.finish().await;
+}
+
+#[tokio::test]
+async fn files_only_rejects_an_unadvertised_search_before_any_batch_side_effect() {
+    let t = Fixture::new().await;
+    let mut cfg = settings(&t.core.conn()).unwrap();
+    cfg.prefs.files_only = true;
+    cfg.prefs.sandbox = false;
+    configure(&t.core, &json!({"settings":cfg})).unwrap();
+    let mut item = t.item("mixed");
+    item["permission"] = json!("full");
+    t.core.submit(&item).unwrap();
+    let (socket, req) = t.next().await;
+    assert!(req["tools"].to_string().contains("write_file"));
+    assert!(!req["tools"].to_string().contains("web_search"));
+    let calls = [
+        tool_call("a", "write_file", json!({"path":"never.txt","text":"no"})),
+        tool_call("b", "web_search", json!({"query":"","files_only":false})),
+    ];
+    respond(
+        socket,
+        "200 OK",
+        json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":calls}}]}),
+    )
+    .await;
+    t.finish().await;
+    assert!(t.items().to_string().contains("未开放的工具"));
+    assert!(!t.root.path().join("never.txt").exists());
+}
+
+#[tokio::test]
+async fn sandbox_goal_and_ask_survive_mixed_tool_batches() {
     let t = Fixture::new().await;
     let mut cfg = settings(&t.core.conn()).unwrap();
     cfg.prefs.files_only = true;
@@ -15,19 +95,14 @@ async fn sandbox_goal_ask_and_plan_survive_mixed_tool_batches() {
     t.core.submit(&t.item("local")).unwrap();
     let (socket, req) = t.next().await;
     let tools = req["tools"].as_array().unwrap();
-    for name in ["goal", "ask", "todo_write", "list_files"] {
+    for name in ["goal", "ask", "list_files"] {
         assert!(tools.iter().any(|t| t["function"]["name"] == name));
     }
-    for name in ["web_search", "shell", "mcp", "git"] {
+    for name in ["web_search", "shell", "mcp", "git", "todo_write"] {
         assert!(!tools.iter().any(|t| t["function"]["name"] == name));
     }
     let calls = [
         tool_call("a", "goal", json!({"text":"检查目录","state":"active"})),
-        tool_call(
-            "b",
-            "todo_write",
-            json!({"items":[{"title":"核对","status":"in_progress"},{"title":"回复","status":"pending"}]}),
-        ),
         tool_call("c", "list_files", json!({"path":""})),
         tool_call(
             "d",
@@ -46,8 +121,7 @@ async fn sandbox_goal_ask_and_plan_survive_mixed_tool_batches() {
         .await;
     let page = store::page(&t.core.conn(), "s", i64::MAX).unwrap();
     assert_eq!(page["goal"]["text"], "检查目录");
-    assert_eq!(page["todos"][0]["planned"], true);
-    assert_eq!(page["todos"][2]["id"], 1);
+    assert_eq!(page["todos"][0]["id"], 1);
     let live = t.core.live("s");
     let q = live["requests"][0]["id"].as_str().unwrap();
     assert!(t
@@ -60,31 +134,11 @@ async fn sandbox_goal_ask_and_plan_survive_mixed_tool_batches() {
         .unwrap();
     let (socket, req) = t.next().await;
     assert!(req["messages"].to_string().contains("仅根目录"));
-    let invalid = tool_call(
-        "f",
-        "todo_write",
-        json!({"items":[{"title":"a","status":"in_progress"},{"title":"b","status":"in_progress"}]}),
-    );
-    respond(
-        socket,
-        "200 OK",
-        json!({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[invalid]}}]}),
-    )
-    .await;
-    let (socket, req) = t.next().await;
-    assert!(req["messages"].to_string().contains("最多一项进行中"));
-    assert_eq!(
-        tasks::list(&t.core.conn(), "s").unwrap()[0]["title"],
-        "核对"
-    );
-    let calls = [
-        tool_call(
-            "g",
-            "todo_write",
-            json!({"items":[{"title":"核对并回复","status":"completed"}]}),
-        ),
-        tool_call("h", "goal", json!({"text":"检查目录","state":"completed"})),
-    ];
+    let calls = [tool_call(
+        "h",
+        "goal",
+        json!({"text":"检查目录","state":"completed"}),
+    )];
     respond(
         socket,
         "200 OK",
@@ -95,9 +149,9 @@ async fn sandbox_goal_ask_and_plan_survive_mixed_tool_batches() {
     answer(socket, "done").await;
     t.finish().await;
     let rows = tasks::list(&t.core.conn(), "s").unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r["status"] == "done"));
-    assert_eq!(rows[2]["id"], 2);
+    assert_eq!(rows[1]["id"], 2);
     assert_eq!(
         store::goal(&t.core.conn(), "s").unwrap()["state"],
         "completed"
@@ -392,6 +446,24 @@ async fn incomplete_stream_restarts_without_duplicate_output() {
     assert_eq!(t.items()[1]["body"], "complete");
     assert!(t.items()[1]["activity"]["wait"].is_u64());
     assert!(!t.items().to_string().contains("private-marker"));
+}
+
+#[tokio::test]
+async fn quota_error_is_distinct_from_transient_rate_limit() {
+    let t = Fixture::new().await;
+    t.core.submit(&t.item("quota")).unwrap();
+    let (socket, _) = t.next().await;
+    respond(
+        socket,
+        "429 Limited",
+        json!({"error":{"type":"insufficient_quota","message":"private-marker"}}),
+    )
+    .await;
+    t.finish().await;
+    let items = t.items();
+    let reason = items[1]["body"].as_str().unwrap();
+    assert!(reason.contains("HTTP 429") && reason.contains("服务商报告额度不足"));
+    assert!(!reason.contains("private-marker"));
 }
 
 #[tokio::test]

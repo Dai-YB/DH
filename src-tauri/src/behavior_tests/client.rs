@@ -117,6 +117,70 @@ async fn bounded_histories_across_concurrent_chats() {
 }
 
 #[tokio::test]
+async fn folded_tool_previews_load_only_on_demand_in_both_directions() {
+    let t = Fixture::new().await;
+    t.seed(1);
+    let db = t.core.conn();
+    let text = "一🌿".repeat(1400);
+    let add = |name: &str, ok: bool, body: &str| {
+        store::insert_record(
+            &db,
+            "s",
+            "j",
+            "tool",
+            name,
+            body,
+            Some(json!({"name":name,"ok":ok})),
+        )
+        .unwrap()
+    };
+    let id = add("read_file", true, &text);
+    let search = r#"{"results":[{"title":"标题","url":"https://example.org/","snippet":"说明","source":"ignored"},{"url":42}]}"#;
+    let hit = add("web_search", true, search);
+    let invalid = add("web_search", true, "legacy output");
+    add("read_file", false, &text);
+    add("git", true, &text);
+    add("shell", true, &text);
+    add("list_files", true, "[]");
+    let page = store::window(&db, "s", id, true).unwrap();
+    let rows = page["items"].as_array().unwrap();
+    let backwards = store::window(&db, "s", i64::MAX, false).unwrap();
+    assert_eq!(
+        rows.as_slice(),
+        &backwards["items"].as_array().unwrap()[4..]
+    );
+    for row in &rows[..3] {
+        assert_eq!(row["body"], "");
+        assert_eq!(row["deferred"], true);
+    }
+    assert_eq!(rows[0]["activity"]["more"], true);
+    let prefix = "一🌿".repeat(1300);
+    for row in &rows[3..6] {
+        assert_eq!(row["body"], prefix);
+    }
+    assert_eq!(rows[6]["body"], "[]");
+    assert_eq!(
+        store::tool_output(&db, "s", id, Some("preview")).unwrap(),
+        prefix
+    );
+    assert_eq!(
+        store::tool_output(&db, "s", id, Some("full")).unwrap(),
+        text
+    );
+    assert_eq!(
+        store::tool_output(&db, "s", hit, Some("full")).unwrap(),
+        json!([{"title":"标题","url":"https://example.org/","snippet":"说明"}])
+    );
+    assert_eq!(store::tool_output(&db, "s", hit, None).unwrap(), search);
+    assert_eq!(
+        store::tool_output(&db, "s", invalid, Some("full")).unwrap(),
+        "legacy output"
+    );
+    assert!(store::tool_output(&db, "other", id, Some("preview")).is_err());
+    assert!(store::tool_output(&db, "s", id - 1, Some("full")).is_err());
+}
+
+#[tokio::test]
 async fn unchanged_history_refresh_only_transfers_queue_and_todos() {
     let t = Fixture::new().await;
     t.seed(3000);

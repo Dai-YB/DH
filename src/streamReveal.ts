@@ -8,12 +8,15 @@ export function streamReveal(element: () => HTMLElement) {
   const batches: { el: HTMLElement; end: number }[] = [];
   let timer = 0,
     last = 0,
-    interval = 30,
+    interval = 64,
     until = 0;
-  function reset() {
+  function reset(keepCadence = false) {
     clearTimeout(timer);
-    timer = last = until = 0;
-    interval = 30;
+    timer = until = 0;
+    if (!keepCadence) {
+      last = 0;
+      interval = 64;
+    }
     batches.length = 0;
   }
   function plain(text: string, before: HTMLElement | null = null) {
@@ -46,7 +49,7 @@ export function streamReveal(element: () => HTMLElement) {
     // separate layout boxes. Never animate an entire restored answer.
     if (
       !animate ||
-      text.length > 256 ||
+      text.length > 2048 ||
       reduced.matches ||
       document.hidden ||
       document.documentElement.matches(".reduce-motion, .high-contrast") ||
@@ -64,24 +67,34 @@ export function streamReveal(element: () => HTMLElement) {
     }
     const now = performance.now();
     const gap = now - last;
-    if (last && gap < 300) interval += (Math.min(90, gap) - interval) * 0.25;
-    else interval = 30;
+    // Spread sparse packets across display frames. Avoid animating eight
+    // separate runs for a packet arriving within a single frame.
+    if (last && gap < 500) interval += (Math.min(144, gap) - interval) * 0.65;
+    else interval = 64;
     last = now;
     const parts = text.match(units) || [text];
-    const step = Math.ceil(parts.length / 8);
-    const count = Math.ceil(parts.length / step);
     const start = Math.max(0, until - now);
-    const spacing = Math.min(24, (96 - start) / count, interval / count);
+    const duration = Math.min(interval, Math.max(0, 144 - start));
+    const count = Math.min(
+      parts.length,
+      8,
+      Math.max(1, Math.round(duration / 16)),
+    );
     const batch = document.createElement("span");
-    for (let i = 0; i < parts.length; i += step) {
+    for (let i = 0; i < count; i++) {
       const part = document.createElement("span");
       part.className = "stream-ink";
       part.style.animationDelay =
-        Math.round(start + (i / step) * spacing) + "ms";
-      part.textContent = parts.slice(i, i + step).join("");
+        Math.round(start + (i * duration) / count) + "ms";
+      part.textContent = parts
+        .slice(
+          Math.floor((i * parts.length) / count),
+          Math.floor(((i + 1) * parts.length) / count),
+        )
+        .join("");
       batch.append(part);
     }
-    until = now + start + count * spacing;
+    until = now + start + duration;
     batches.push({ el: batch, end: until + 96 });
     element().append(batch);
     if (!timer) timer = window.setTimeout(settle, 200);

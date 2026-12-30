@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import { ChevronRight, RotateCcw, Zap } from "lucide-solid";
+import { ChevronRight, RotateCcw } from "lucide-solid";
 import { tr } from "./locale";
 import { effortName, efforts } from "./models";
 import "./effortControl.css";
@@ -11,6 +11,7 @@ export function EffortControl(p: {
   change: (value: string | null) => void;
   shortcut?: string;
   locate?: () => void;
+  expanded?: boolean;
 }) {
   const levels = () => efforts(p.protocol);
   const [preview, setPreview] = createSignal<number>();
@@ -25,19 +26,6 @@ export function EffortControl(p: {
   return (
     <div class="effort-control">
       <div class="effort-head">
-        <button
-          type="button"
-          class="effort-cycle"
-          aria-label={
-            title() +
-            " · " +
-            tr(effortName[levels()[(position() + 1) % levels().length]])
-          }
-          title={title() + (p.shortcut ? " · " + p.shortcut : "")}
-          onClick={() => commit((position() + 1) % levels().length)}
-        >
-          <Zap size={16} />
-        </button>
         <div class="effort-caption">
           <strong>{label()}</strong>
           <Show when={p.locate} fallback={<span>{title()}</span>}>
@@ -45,6 +33,7 @@ export function EffortControl(p: {
               type="button"
               class="effort-current"
               title={p.model}
+              aria-expanded={p.expanded}
               onClick={() => p.locate?.()}
             >
               <span class="ellipsis">{p.model}</span>
@@ -80,6 +69,7 @@ export function EffortControl(p: {
           max={levels().length - 1}
           step="1"
           aria-label={title()}
+          title={title() + (p.shortcut ? " · " + p.shortcut : "")}
           aria-valuetext={label()}
           value={position()}
           onInput={(e) => setPreview(e.currentTarget.valueAsNumber)}

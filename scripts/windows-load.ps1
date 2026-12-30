@@ -271,7 +271,59 @@ try {
         if (!$failed) {
             if ($app.HasExited) { throw 'Test process exited before shutdown check' }
             if ($env:DH_LOAD_CLOSE -eq 'titlebar') {
-                Click '关闭'
+                $windowPattern = $win.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
+                $handle = [IntPtr]$win.Current.NativeWindowHandle
+                Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;
+                public static class DhWindowRestore {
+                    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle,int command);
+                    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
+                    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+                    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string name,string caption);
+                    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle,out uint process);
+                    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle,uint message,IntPtr w,IntPtr l);
+                    // Send the tray-icon crate its left-button release, scoped to this fixture.
+                    public static bool OpenTray(uint process) {
+                        IntPtr h=IntPtr.Zero;
+                        while ((h=FindWindowEx(IntPtr.Zero,h,"tray_icon_app",null))!=IntPtr.Zero) {
+                            uint owner;
+                            GetWindowThreadProcessId(h,out owner);
+                            if(owner==process) return PostMessage(h,6002,IntPtr.Zero,(IntPtr)0x202);
+                        }
+                        return false;
+                    }
+                }'
+                Click '最小化' -Button
+                $deadline = (Get-Date).AddSeconds(4)
+                while (![DhWindowRestore]::IsIconic($handle)) {
+                    if ($app.HasExited -or (Get-Date) -gt $deadline) {throw 'Minus did not minimize'}
+                    Start-Sleep -Milliseconds 50
+                }
+                if (![DhWindowRestore]::IsWindowVisible($handle)) { throw 'Minus hid the window' }
+                $null = [DhWindowRestore]::ShowWindowAsync($handle,9)
+                Start-Sleep -Milliseconds 480
+                $win = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                Click '最小化到系统托盘' -Button
+                $deadline = (Get-Date).AddSeconds(4)
+                while ([DhWindowRestore]::IsWindowVisible($handle)) {
+                    if ($app.HasExited -or (Get-Date) -gt $deadline) {throw 'X did not hide the window'}
+                    Start-Sleep -Milliseconds 50
+                }
+                if ($app.HasExited -or [DhWindowRestore]::IsIconic($handle)) {throw 'Unexpected minimize or exit'}
+                Start-Sleep -Milliseconds 200
+                if (![DhWindowRestore]::OpenTray($app.Id)) { throw 'Missing DH tray icon' }
+                Start-Sleep -Milliseconds 600
+                if (![DhWindowRestore]::IsWindowVisible($handle) -or [DhWindowRestore]::IsIconic($handle)) { throw 'Tray did not restore the window' }
+                $win = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                Write-Host 'PASS: minus minimizes, X hides and the tray reopens the same window'
+                $menu = Control '文件' -Button
+                $menu.SetFocus()
+                Activate-Control $menu
+                # The process can exit before WebView2 returns from UIA Invoke.
+                $exitButton = Control '退出 DH' -Button
+                try { Activate-Control $exitButton }
+                catch [Windows.Automation.ElementNotAvailableException] {
+                    if (!$app.WaitForExit(2000)) { throw }
+                }
             } elseif (!$app.CloseMainWindow()) { throw 'Could not request window close' }
             if (!$app.WaitForExit(12000)) { throw 'Test window did not close' }
             if ($app.ExitCode -ne 0) { throw "Unexpected test exit code: $($app.ExitCode)" }

@@ -1,5 +1,6 @@
 import { address, hasBrowser, openBrowser } from "./browserState";
 import {
+  api,
   attempt,
   sid,
   project,
@@ -7,11 +8,18 @@ import {
   type Item,
   type Project,
 } from "./state";
-import { artifact, openPreview, previewable } from "./artifacts";
+import { showFileMenu, type FileTarget } from "./FileMenu";
+import {
+  canReveal,
+  rasterImage,
+  artifact,
+  openPreview,
+  previewable,
+} from "./artifacts";
+import { deliveredTarget, localPreviewLabel } from "./artifactLinks";
 import "./links.css";
 
-// Only the current project's file pane may consume local links. All IO still
-// goes through its existing project-scoped list/read commands.
+// Keep local links within their owning project. Rust rechecks access on every action.
 function resolveFile(owner: Project, source: string, written: boolean) {
   const root = owner.path
     .replaceAll("\\", "/")
@@ -67,7 +75,7 @@ function resolveFile(owner: Project, source: string, written: boolean) {
         )));
   const reveal =
     !directory &&
-    /\.(zip|7z|rar|tar|gz|bz2|xz|exe|msi|dll|bin|pdf|png|jpe?g|webp|gif|ico|mp[34]|wav|mov|avi|woff2?|ttf|docx?|xlsx?|pptx?)$/i.test(
+    /\.(zip|7z|rar|tar|gz|bz2|xz|exe|msi|dll|bin|pdf|bmp|png|jpe?g|webp|gif|ico|mp[34]|wav|mov|avi|woff2?|ttf|docx?|xlsx?|pptx?)$/i.test(
       name,
     );
   const relative = parts.join("/");
@@ -75,8 +83,11 @@ function resolveFile(owner: Project, source: string, written: boolean) {
   return {
     relative,
     full: windows ? full.replaceAll("/", "\\") : full,
-    icon:
-      directory || reveal
+    directory,
+    reveal,
+    icon: rasterImage(name)
+      ? "image"
+      : directory || /\.(zip|7z|rar|tar|gz|bz2|xz)$/i.test(name)
         ? "folder"
         : /\.[jt]sx$/i.test(name)
           ? "atom"
@@ -137,7 +148,17 @@ function tooltip(el: HTMLElement, text: string) {
   dismiss = close;
 }
 
-function activate(el: HTMLElement, text: string, open: () => void) {
+function activate(
+  el: HTMLElement,
+  text: string,
+  open: () => void,
+  file?: {
+    target: FileTarget;
+    name: string;
+    binary?: boolean;
+    image?: boolean;
+  },
+) {
   el.classList.add("dh-link");
   el.setAttribute("aria-description", text);
   if (!(el instanceof HTMLButtonElement)) {
@@ -150,10 +171,46 @@ function activate(el: HTMLElement, text: string, open: () => void) {
       }
     };
   }
-  el.onpointerenter = el.onfocus = () => tooltip(el, text);
-  el.onpointerleave = el.onblur = () => dismiss?.();
-  el.onclick = () => {
+  let revision = 0;
+  const hide = () => {
+    revision++;
     dismiss?.();
+  };
+  el.onpointerenter = el.onfocus = async () => {
+    if (document.querySelector(".file-menu")) return;
+    const current = ++revision;
+    const target = file?.target;
+    if (!target || !("message" in target)) return tooltip(el, text);
+    const location = await api<string>("output_location", {
+      ...target,
+      action: "path",
+    }).catch(() => text);
+    if (current === revision && el.isConnected && sid() === target.sid)
+      tooltip(el, location);
+  };
+  el.onpointerleave = el.onblur = hide;
+  if (file) {
+    el.setAttribute("aria-keyshortcuts", "Shift+F10");
+    const menu = (e: MouseEvent | KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      hide();
+      const rect = el.getBoundingClientRect();
+      const pointer = e instanceof MouseEvent && (e.clientX || e.clientY);
+      showFileMenu(
+        el,
+        pointer ? e.clientX : rect.left,
+        pointer ? e.clientY : rect.bottom,
+        { ...file, open },
+      );
+    };
+    el.oncontextmenu = menu;
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) menu(e);
+    });
+  }
+  el.onclick = () => {
+    hide();
     open();
   };
 }
@@ -170,15 +227,28 @@ function bindLocal(
   el.classList.add("project-source");
   el.dataset.path = file.relative;
   el.dataset.icon = file.icon;
-  activate(el, file.full, () => {
-    if (
-      previewable(file.relative) &&
-      !file.target.line &&
-      !file.target.directory
-    )
-      attempt(openPreview(file.relative, id));
-    else showWrittenFile(id, file.target);
-  });
+  const target = { project: id, path: file.relative };
+  const local = canReveal() && !file.directory;
+  const image = local && rasterImage(file.relative);
+  activate(
+    el,
+    file.full,
+    () => {
+      if (
+        image ||
+        (previewable(file.relative) &&
+          !file.target.line &&
+          !file.target.directory)
+      )
+        attempt(openPreview(file.relative, id));
+      else if (local && file.reveal)
+        attempt(api("output_location", { ...target, action: "reveal" }));
+      else showWrittenFile(id, file.target);
+    },
+    local
+      ? { target, name: file.relative, binary: file.reveal, image }
+      : undefined,
+  );
 }
 
 export function bindWrittenFile(button: HTMLButtonElement, path: string) {
@@ -200,9 +270,16 @@ export function bindArtifact(el: HTMLElement, item: Item) {
       ? "html"
       : "file";
   el.dataset.message = String(id);
-  activate(el, path, () => {
-    if (sid() === owner && artifact(item)) attempt(openPreview(path, "", id));
-  });
+  activate(
+    el,
+    path,
+    () => {
+      if (sid() === owner && artifact(item)) attempt(openPreview(path, "", id));
+    },
+    canReveal()
+      ? { name: path, target: { sid: owner, message: id } }
+      : undefined,
+  );
 }
 
 function bindWeb(el: HTMLElement, source: string) {
@@ -264,7 +341,19 @@ export function commandOutput(text: string, projectId?: string) {
   return nodes;
 }
 
-// Only link names produced by a successful tool in this turn. Never search
+function bindDelivered(el: HTMLElement, item: Item, owner?: Project) {
+  const path = item.activity!.path!;
+  if (owner) bindLocal(el, owner, path, true);
+  else bindArtifact(el, item);
+  if (!el.classList.contains("dh-link")) return;
+  // Old transcripts may call a local preview a download. Only adjust the
+  // visible caption on confirmed local documents, never external links.
+  const label = el.textContent || "";
+  const caption = localPreviewLabel(label);
+  if (caption !== label && label !== path) el.textContent = caption;
+}
+
+// Only link names produced by a successful tool in this chat. Never search
 // the filesystem or resolve a model-supplied filename into a private path.
 function linkNames(
   root: DocumentFragment,
@@ -276,7 +365,7 @@ function linkNames(
     .slice(-24)
     .sort((a, b) => b.length - a.length);
   const match = new RegExp(
-    "(?<![a-zA-Z0-9_./\\\\-])(" +
+    "(?<![a-zA-Z0-9_./\\\\-])(?:(?:sandbox:/{1,3}|/)mnt/data/|\\./)?(" +
       names
         .map((name) => name.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"))
         .join("|") +
@@ -295,7 +384,7 @@ function linkNames(
     const text = node.data;
     let offset = 0;
     for (const hit of text.matchAll(match)) {
-      const item = files.get(hit[0])!;
+      const item = files.get(hit[1])!;
       const span = document.createElement("span");
       span.textContent = hit[0];
       if (owner) bindLocal(span, owner, item.activity!.path!, true);
@@ -352,7 +441,14 @@ export function prepareLinks(root: DocumentFragment, turn?: Item[]) {
   for (const code of root.querySelectorAll("code")) {
     if (code.closest("pre,[data-source]")) continue;
     const raw = code.textContent || "";
-    if (/^https?:\/\/\S+$/i.test(raw) && raw.length <= 4096) {
+    const delivered = deliveredTarget(raw, files);
+    if (delivered) {
+      const span = document.createElement("span");
+      span.textContent = raw;
+      if (owner) bindLocal(span, owner, delivered.activity!.path!, true);
+      else bindArtifact(span, delivered);
+      if (span.classList.contains("dh-link")) code.replaceWith(span);
+    } else if (/^https?:\/\/\S+$/i.test(raw) && raw.length <= 4096) {
       const span = document.createElement("span");
       span.textContent = raw;
       bindWeb(span, raw);
@@ -365,14 +461,13 @@ export function prepareLinks(root: DocumentFragment, turn?: Item[]) {
     delete el.dataset.source;
     if (!source || el.closest("pre, .dh-link")) continue;
     if (/^https?:\/\//i.test(source)) bindWeb(el, source);
-    else if (owner) bindLocal(el, owner, source);
-    else if (files.size) {
-      try {
-        const item = files.get(decodeURIComponent(source).replace(/^\.\//, ""));
-        if (item) bindArtifact(el, item);
-      } catch {
-        /* malformed escapes are not a file reference */
-      }
+    else {
+      const delivered =
+        owner && /#L\d+/.test(source)
+          ? undefined
+          : deliveredTarget(source, files);
+      if (delivered) bindDelivered(el, delivered, owner);
+      else if (owner) bindLocal(el, owner, source);
     }
   }
 }

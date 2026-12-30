@@ -520,59 +520,64 @@ function GitPane() {
 }
 import { Browser } from "./Browser";
 import { ArtifactPane } from "./ArtifactPane";
+import { WorkspaceDivider } from "./WorkspaceDivider";
 import { hasBrowser } from "./browserState";
 export function Workspace() {
+  const [resizing, setResizing] = createSignal(false);
   return (
     <aside class="work">
-      <div class="row tabs">
-        <For
-          each={
-            mobile
-              ? [["files", "文件"]]
-              : !pid()
-                ? []
-                : [
-                    ["files", "文件"],
-                    ["git", "Git"],
-                  ]
-          }
-        >
-          {([id, name]) => (
+      <Show when={!mobile}>
+        <WorkspaceDivider onDrag={setResizing} />
+      </Show>
+      <Show when={drawer() !== "artifact"}>
+        <div class="row tabs">
+          <For
+            each={
+              mobile
+                ? [["files", "文件"]]
+                : !pid()
+                  ? []
+                  : [
+                      ["files", "文件"],
+                      ["git", "Git"],
+                    ]
+            }
+          >
+            {([id, name]) => (
+              <button
+                classList={{ active: drawer() === id }}
+                onClick={async () => {
+                  if (drawer() !== id && (await leaveFile())) setDrawer(id);
+                }}
+              >
+                {name}
+              </button>
+            )}
+          </For>
+          <Show when={hasBrowser}>
             <button
-              classList={{ active: drawer() === id }}
+              classList={{ active: drawer() === "browser" }}
               onClick={async () => {
-                if (drawer() !== id && (await leaveFile())) setDrawer(id);
+                if (drawer() !== "browser" && (await leaveFile()))
+                  setDrawer("browser");
               }}
             >
-              {name}
+              网页
             </button>
-          )}
-        </For>
-        <Show when={hasBrowser}>
+          </Show>
+
+          <span class="spacer" />
           <button
-            classList={{ active: drawer() === "browser" }}
+            title="关闭工作区面板"
+            aria-label="关闭工作区面板"
             onClick={async () => {
-              if (drawer() !== "browser" && (await leaveFile()))
-                setDrawer("browser");
+              if (await leaveFile()) setDrawer("");
             }}
           >
-            网页
+            <X />
           </button>
-        </Show>
-        <Show when={drawer() === "artifact"}>
-          <span class="artifact-tab">文件预览</span>
-        </Show>
-        <span class="spacer" />
-        <button
-          title="关闭工作区面板"
-          aria-label="关闭工作区面板"
-          onClick={async () => {
-            if (await leaveFile()) setDrawer("");
-          }}
-        >
-          <X />
-        </button>
-      </div>
+        </div>
+      </Show>
       <Show when={drawer() === "artifact"}>
         <ArtifactPane />
       </Show>
@@ -583,7 +588,7 @@ export function Workspace() {
         <GitPane />
       </Show>
       <Show when={drawer() === "browser" && hasBrowser}>
-        <Browser />
+        <Browser resizing={resizing()} />
       </Show>
     </aside>
   );

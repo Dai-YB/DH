@@ -1,19 +1,42 @@
-import { createSignal, createMemo, For, Show, onMount } from "solid-js";
+import {
+  createSignal,
+  createMemo,
+  For,
+  Show,
+  onMount,
+  onCleanup,
+} from "solid-js";
+import { Portal } from "solid-js/web";
 import { RefreshCw } from "lucide-solid";
 import { api } from "./state";
 
-interface Day {
-  day: string;
-  tokens: number;
-  requests: number;
-  reported: number;
+interface Chart {
+  chart_total: number;
+  chart_peak: number;
+  models: {
+    provider: string;
+    model: string;
+    other: number;
+    points: number[];
+    total: number;
+  }[];
 }
-interface Stats {
+interface Stats extends Chart {
   today: string;
   longest: number;
-  cache?: { hits: number; input: number; reports: number };
-  days: Day[];
-  models: (Day & { provider: string; model: string })[];
+  count: number;
+  totals: {
+    tokens: number;
+    peak: number;
+    reported: number;
+    requests: number;
+    streak: number;
+    longest_streak: number;
+  };
+  days: { index: number; tokens: number; reported: number }[];
+  weeks: [number | null, number | null][];
+  peaks: number[];
+  recent: Chart;
 }
 const colors = [
   "#3385ed",
@@ -33,10 +56,12 @@ const fmt = new Intl.NumberFormat("en-US", {
 const tokens = (n: number) => fmt.format(n);
 const dateId = (t: number) => new Date(t).toISOString().slice(0, 10);
 const day = 86400000;
-const dates = (end: string, count: number) =>
-  Array.from({ length: count }, (_, i) =>
-    dateId(Date.parse(end) - (count - 1 - i) * day),
+const dates = (end: string, count: number) => {
+  const last = Date.parse(end);
+  return Array.from({ length: count }, (_, i) =>
+    dateId(last - (count - 1 - i) * day),
   );
+};
 const shortDate = (s: string) => s.slice(5).replace("-", "/");
 function duration(ms: number) {
   if (ms < 60000) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
@@ -44,24 +69,14 @@ function duration(ms: number) {
   return `${m >= 60 ? Math.floor(m / 60) + " 小时 " : ""}${m % 60} 分钟`;
 }
 function summary(data: Stats) {
-  let run = 0,
-    max = 0,
-    last = 0,
-    total = 0,
-    peak = 0,
-    reported = 0,
-    requests = 0;
-  for (const d of data.days) {
-    const t = Date.parse(d.day);
-    run = t - last === day ? run + 1 : 1;
-    last = t;
-    max = Math.max(max, run);
-    total += d.tokens;
-    peak = Math.max(peak, d.tokens);
-    reported += d.reported;
-    requests += d.requests;
-  }
-  if (Date.parse(data.today) - last > day) run = 0;
+  const {
+    tokens: total,
+    reported,
+    requests,
+    peak,
+    streak: run,
+    longest_streak: max,
+  } = data.totals;
   return {
     reported,
     metrics: [
@@ -83,45 +98,56 @@ function summary(data: Stats) {
 }
 function Heatmap(props: { data: Stats }) {
   const [mode, setMode] = createSignal(0),
-    [tip, setTip] = createSignal("");
-  const weeks = createMemo(() => {
-    const { days, today } = props.data;
-    const lookup = new Map(days.map((d) => [d.day, d]));
-    const count = 52 * 7 + ((new Date(today).getUTCDay() + 6) % 7) + 1;
-    const list = dates(today, count);
-    let sum = 0;
-    return Array.from({ length: 53 }, (_, i) => {
-      const week = list.slice(i * 7, i * 7 + 7);
-      const rows = week.map((date) => lookup.get(date));
-      const total = rows.reduce((s, d) => s + (d?.tokens ?? 0), 0);
-      sum += total;
-      return {
-        days: week,
-        rows,
-        total,
-        sum,
-        month: week.find((s) => s.endsWith("-01"))?.slice(5, 7),
-      };
+    [tip, setTip] = createSignal<{
+      date: string;
+      n: number;
+      unknown: boolean;
+      cell: HTMLElement;
+    }>();
+  const hide = () => setTip();
+  const escape = (event: KeyboardEvent) => {
+    if (event.key === "Escape") hide();
+  };
+  onMount(() => {
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    window.addEventListener("keydown", escape);
+    onCleanup(() => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("keydown", escape);
     });
   });
-  const cells = createMemo(() =>
-    weeks().flatMap((w) => {
-      if (mode() === 0)
-        return w.days.map((date, i) => ({
-          date,
-          n: w.rows[i]?.tokens ?? 0,
-          unknown: !!w.rows[i] && !w.rows[i]?.reported,
-        }));
-      return [
-        {
-          date: `${w.days[0]} – ${w.days.at(-1)}`,
-          n: mode() === 1 ? w.total : w.sum,
-          unknown: false,
-        },
-      ];
+  const calendar = createMemo(() => dates(props.data.today, props.data.count));
+  const daily = createMemo(() => {
+    const values: (number | null)[] = Array(props.data.count).fill(0);
+    for (const d of props.data.days)
+      values[d.index] = d.reported ? d.tokens : null;
+    return calendar().map((date, i) => ({
+      date,
+      n: values[i] ?? 0,
+      unknown: values[i] === null,
+    }));
+  });
+  const weeks = createMemo(() =>
+    props.data.weeks.map((points, i) => {
+      const days = calendar().slice(i * 7, i * 7 + 7);
+      return {
+        date: days[0] + " – " + days.at(-1),
+        month: days.find((date) => date.endsWith("-01"))?.slice(5, 7),
+        points,
+      };
     }),
   );
-  const peak = createMemo(() => Math.max(1, ...cells().map((c) => c.n)));
+  const cells = createMemo(() =>
+    mode() === 0
+      ? daily()
+      : weeks().map((w) => {
+          const value = w.points[mode() - 1];
+          return { date: w.date, n: value ?? 0, unknown: value === null };
+        }),
+  );
+  const peak = () => props.data.peaks[mode()];
   return (
     <section class="usage-card heatmap">
       <div class="row">
@@ -132,7 +158,7 @@ function Heatmap(props: { data: Stats }) {
               <button
                 aria-pressed={mode() === i()}
                 onClick={() => {
-                  setTip("");
+                  hide();
                   setMode(i());
                 }}
               >
@@ -146,7 +172,8 @@ function Heatmap(props: { data: Stats }) {
         <div
           class="heat-grid"
           classList={{ weekly: mode() !== 0 }}
-          onPointerLeave={() => setTip("")}
+          onPointerLeave={hide}
+          onPointerCancel={hide}
         >
           <For each={cells()}>
             {(c) => {
@@ -155,7 +182,9 @@ function Heatmap(props: { data: Stats }) {
                 <span
                   classList={{ unreported: c.unknown }}
                   aria-label={desc}
-                  onPointerEnter={() => setTip(desc)}
+                  onPointerEnter={(e) =>
+                    setTip({ ...c, cell: e.currentTarget })
+                  }
                   style={{
                     "--level": c.n
                       ? `${20 + 80 * Math.sqrt(c.n / peak())}%`
@@ -176,8 +205,47 @@ function Heatmap(props: { data: Stats }) {
           </For>
         </div>
       </div>
+      <Show when={tip()} keyed>
+        {(t) => {
+          const rect = t.cell.getBoundingClientRect();
+          return (
+            <Portal>
+              <div
+                role="tooltip"
+                class="heat-tip"
+                style={{
+                  left:
+                    "clamp(130px, " +
+                    (rect.left + rect.width / 2) +
+                    "px, 100vw - 130px)",
+                  top:
+                    (rect.top >= 116 ? rect.top - 8 : rect.bottom + 8) + "px",
+                  transform:
+                    rect.top >= 116
+                      ? "translate(-50%,-100%)"
+                      : "translateX(-50%)",
+                }}
+              >
+                <span>
+                  {mode() === 2 ? "累计至 " + t.date.slice(-10) : t.date}
+                </span>
+                <strong>
+                  {t.unknown ? "未上报" : tokens(t.n)}
+                  <Show when={!t.unknown}>
+                    {" "}
+                    <small>Token</small>
+                  </Show>
+                </strong>
+                <Show when={!t.unknown && t.n >= 1000}>
+                  <span>{t.n.toLocaleString()} Token</span>
+                </Show>
+              </div>
+            </Portal>
+          );
+        }}
+      </Show>
       <div class="row caption">
-        <span class="spacer ellipsis">{tip() || "近 53 周"}</span>少{" "}
+        <span class="spacer ellipsis">近 53 周</span>少{" "}
         <For each={[0, 25, 50, 75, 100]}>
           {(v) => <i style={{ "--level": v + "%" }} />}
         </For>{" "}
@@ -192,42 +260,18 @@ function Charts(props: { data: Stats }) {
     [hover, setHover] = createSignal<number>(),
     [focus, setFocus] = createSignal<number>();
   const days = createMemo(() => dates(props.data.today, range()));
-  const series = createMemo(() => {
-    const map = new Map<
-      string,
-      { label: string; points: number[]; total: number }
-    >();
-    for (const row of props.data.models) {
-      const i = days().indexOf(row.day);
-      if (i < 0 || !row.reported) continue;
-      const id = JSON.stringify([row.provider, row.model]);
-      let entry = map.get(id);
-      if (!entry) {
-        entry = {
-          label: [row.provider, row.model].filter(Boolean).join(" / "),
-          points: Array(range()).fill(0),
-          total: 0,
-        };
-        map.set(id, entry);
-      }
-      entry.points[i] += row.tokens;
-      entry.total += row.tokens;
-    }
-    const groups = Array.from(map.values()).sort((a, b) => b.total - a.total);
-    if (groups.length > 8) {
-      const rest = groups.splice(7);
-      groups.push({
-        label: `其他 ${rest.length} 个模型`,
-        total: rest.reduce((s, g) => s + g.total, 0),
-        points: days().map((_, i) => rest.reduce((s, g) => s + g.points[i], 0)),
-      });
-    }
-    return groups.map((g, i) => ({ ...g, color: colors[i] }));
-  });
-  const max = createMemo(() =>
-    Math.max(1, ...series().flatMap((s) => s.points)),
+  const chart = () => (range() === 7 ? props.data.recent : props.data);
+  const series = createMemo(() =>
+    chart().models.map((group, i) => ({
+      ...group,
+      color: colors[i],
+      label: group.other
+        ? "其他 " + group.other + " 个模型"
+        : [group.provider, group.model].filter(Boolean).join(" / "),
+    })),
   );
-  const total = createMemo(() => series().reduce((n, s) => n + s.total, 0));
+  const max = () => chart().chart_peak;
+  const total = () => chart().chart_total;
   const wheel = createMemo(() => {
     let n = 0;
     return `conic-gradient(${series()
@@ -457,31 +501,11 @@ export function Usage() {
                 )}
               </For>
             </div>
-            <Show when={d.cache && d.cache.input > 0 ? d.cache : undefined}>
-              {(cache) => (
-                <div class="usage-card row cache-rate">
-                  <h3>输入缓存命中率</h3>
-                  <strong>
-                    {((cache().hits / cache().input) * 100).toFixed(1)}%
-                  </strong>
-                  <span class="spacer" />
-                  <small
-                    title={
-                      cache().hits.toLocaleString() +
-                      " / " +
-                      cache().input.toLocaleString()
-                    }
-                  >
-                    {tokens(cache().hits)} / {tokens(cache().input)} Token
-                  </small>
-                </div>
-              )}
-            </Show>
             <Show
               when={stats()!.reported}
               fallback={
                 <p class="usage-empty">
-                  {d.days.length ? "模型尚未上报用量" : "暂无用量记录"}
+                  {d.totals.requests ? "模型尚未上报用量" : "暂无用量记录"}
                 </p>
               }
             >

@@ -25,21 +25,28 @@ function patch(values: Partial<AppearancePrefs>) {
 }
 function FontChoice(p: { field: "ui_font" | "content_font"; label: string }) {
   const fonts: Record<string, string> = {
-    system: "系统",
-    "Microsoft YaHei UI": "微软雅黑",
+    system: "HarmonyOS Sans",
+    "Microsoft YaHei UI": tr("微软雅黑"),
     "Segoe UI": "Segoe UI",
-    serif: "衬线字体",
-    monospace: "等宽字体",
+    serif: tr("衬线字体"),
+    monospace: tr("等宽字体"),
   };
   return (
     <Row label={p.label}>
       <select
+        title={
+          view()[p.field] === "system"
+            ? "Segoe UI · HarmonyOS Sans SC"
+            : undefined
+        }
         aria-label={p.label}
         value={view()[p.field]}
         onChange={(e) => patch({ [p.field]: e.currentTarget.value })}
       >
         <Show when={p.field === "content_font"}>
-          <option value="inherit">与界面字体相同</option>
+          <option value="inherit" selected={view()[p.field] === "inherit"}>
+            {tr("跟随界面")}
+          </option>
         </Show>
         <For each={Object.entries(fonts)}>
           {([id, label]) => (
@@ -113,7 +120,6 @@ export function Appearance(p: { children: JSX.Element }) {
   ] as const;
   return (
     <>
-      <p>选择应用中显示的颜色和字体。</p>
       <h2 class="pref-heading">视觉风格</h2>
       <Row label="颜色模式" note="使用浅色或深色模式，或跟随系统设置。">
         <div class="row themes" role="group" aria-label="颜色模式">
@@ -198,11 +204,11 @@ export function Appearance(p: { children: JSX.Element }) {
       </Row>
       <ColorChoice label="背景" index={0} />
       <ColorChoice label="前景" index={1} />
-      <FontChoice field="ui_font" label="界面字体" />
       <details class="appearance-advanced">
         <summary>
-          高级 <ChevronDown />
+          {tr("高级")} <ChevronDown />
         </summary>
+        <FontChoice field="ui_font" label={tr("界面字体")} />
         <Row label={tr("界面字号")}>
           <select
             aria-label={tr("界面字号")}
@@ -219,6 +225,7 @@ export function Appearance(p: { children: JSX.Element }) {
             </For>
           </select>
         </Row>
+        <FontChoice field="content_font" label={tr("内容字体")} />
         <Row label={tr("内容字号")} note="调整聊天消息和输入框的基础字号。">
           <select
             aria-label={tr("内容字号")}
@@ -233,7 +240,6 @@ export function Appearance(p: { children: JSX.Element }) {
             </For>
           </select>
         </Row>
-        <FontChoice field="content_font" label="内容字体" />
         <Row label="减少动态效果">
           <div class="row segments">
             <For each={Object.entries(options)}>

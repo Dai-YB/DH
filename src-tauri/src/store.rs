@@ -101,7 +101,6 @@ pub struct Preferences {
     pub browser: bool,
     pub files_only: bool,
     pub sandbox: bool,
-    pub show_todos: bool,
     pub smart_teams: bool,
     pub plan_teams: bool,
     pub auto_worktrees: bool,
@@ -142,13 +141,13 @@ impl Default for Appearance {
             accent: "dh".into(),
             ui_font: "system".into(),
             content_font: "inherit".into(),
-            content_size: 14,
+            content_size: 15,
             full_width: false,
             translucent: false,
             spellcheck: false,
             pointer: true,
-            light: ["#ffffff".into(), "#202123".into()],
-            dark: ["#222325".into(), "#f3f3f3".into()],
+            light: ["#ffffff".into(), "#0a0a0a".into()],
+            dark: ["#000000".into(), "#ffffff".into()],
         }
     }
 }
@@ -209,7 +208,6 @@ impl Default for Preferences {
             browser: false,
             files_only: false,
             sandbox: false,
-            show_todos: true,
             smart_teams: true,
             plan_teams: true,
             auto_worktrees: false,
@@ -333,6 +331,7 @@ pub struct Project {
 }
 #[derive(Debug, Clone)]
 pub struct Job {
+    pub from_phone: bool,
     pub auto_worktrees: bool,
     pub language_servers: bool,
     pub scope: String,
@@ -407,6 +406,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         ("queue", "language_servers", "INTEGER NOT NULL DEFAULT 0"),
         ("queue", "sandbox", "INTEGER NOT NULL DEFAULT 0"),
         ("queue", "files_only", "INTEGER NOT NULL DEFAULT 0"),
+        ("queue", "from_phone", "INTEGER NOT NULL DEFAULT 0"),
         ("queue", "effort", "TEXT"),
         ("queue", "auto_delegate", "INTEGER NOT NULL DEFAULT 0"),
         ("sessions", "auto_delegate", "INTEGER NOT NULL DEFAULT 1"),
@@ -424,15 +424,17 @@ pub fn open(path: &Path) -> Result<Connection> {
         }
     }
     // Migrate only the previous default pairs, never a custom size or palette.
-    if c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 5 {
+    if c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 6 {
         c.execute_batch("BEGIN IMMEDIATE;
-            UPDATE config SET data=json_set(data,'$.prefs.ui_size',14,'$.prefs.appearance.content_size',14)
+            UPDATE config SET data=json_set(data,'$.prefs.ui_size',14,'$.prefs.appearance.content_size',15)
             WHERE id=1 AND json_valid(data) AND (
                 (SELECT user_version FROM pragma_user_version),
                 json_extract(data,'$.prefs.ui_size'),
                 json_extract(data,'$.prefs.appearance.content_size')
-            ) IN ((0,15,16),(4,13,13));
-            PRAGMA user_version=5;
+            ) IN ((0,15,16),(4,13,13),(5,14,14))
+                AND coalesce(json_extract(data,'$.prefs.appearance.ui_font'),'system')='system'
+                AND coalesce(json_extract(data,'$.prefs.appearance.content_font'),'inherit')='inherit';
+            PRAGMA user_version=6;
             COMMIT;")?;
     }
     let days = settings(&c)?.prefs.archive_days;
@@ -475,7 +477,10 @@ pub fn project(c: &Connection, pid: &str) -> Result<Project> {
 pub fn index(c: &Connection) -> Result<Value> {
     let projects=c.prepare_cached("SELECT p.id,p.name,p.host,p.path,w.branch,w.source,w.base FROM projects p LEFT JOIN worktrees w ON w.project=p.id ORDER BY p.rowid DESC")?.query_map([],|r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"host":r.get::<_,String>(2)?,"path":r.get::<_,String>(3)?,"branch":r.get::<_,Option<String>>(4)?,"source":r.get::<_,Option<String>>(5)?,"base":r.get::<_,Option<String>>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let sessions=c.prepare_cached("SELECT s.id,title,coalesce(project,''),s.model,archived,paused,EXISTS(SELECT 1 FROM queue WHERE sid=s.id AND status='running'),(SELECT count(*) FROM queue WHERE sid=s.id AND status!='running'),cutoff,effort,pinned,unread,imported,auto_delegate,updated FROM sessions s ORDER BY pinned DESC,updated DESC,rowid DESC")?.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"project":r.get::<_,String>(2)?,"model":r.get::<_,String>(3)?,"archived":r.get::<_,bool>(4)?,"paused":r.get::<_,bool>(5)?,"running":r.get::<_,bool>(6)?,"pending":r.get::<_,i64>(7)?,"cutoff":r.get::<_,i64>(8)?,"effort":r.get::<_,Option<String>>(9)?,"pinned":r.get::<_,bool>(10)?,"unread":r.get::<_,bool>(11)?,"imported":r.get::<_,bool>(12)?,"auto_delegate":r.get::<_,bool>(13)?,"updated":r.get::<_,Option<i64>>(14)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({"projects":projects,"sessions":sessions}))
+    let mut index = json!({});
+    index["projects"] = Value::Array(projects);
+    index["sessions"] = Value::Array(sessions);
+    Ok(index)
 }
 // Keep the trajectory lightweight: only persisted visible messages, never wire payloads or private reasoning.
 pub fn trajectory(c: &Connection, sid: &str, before: i64) -> Result<Value> {
@@ -619,6 +624,15 @@ fn chunk(c: &Connection, id: i64, length: usize, part: usize) -> Result<String> 
 }
 
 pub fn message_part(c: &Connection, sid: &str, id: i64, part: Option<usize>) -> Result<Value> {
+    if part.is_none() {
+        let raw: Option<String> = c.query_row(
+            "SELECT body FROM messages WHERE sid=? AND id=? AND kind='user' AND activity IS NOT NULL AND json_valid(activity) AND json_extract(activity,'$.workflow_preview') IS NOT NULL AND octet_length(body)<=?",
+            params![sid,id,crate::flows::MAX_MESSAGE],|row|row.get(0)
+        ).optional()?;
+        if let Some(raw) = raw {
+            return Ok(Value::String(raw));
+        }
+    }
     let mut stmt = c.prepare(
         "SELECT octet_length(body) FROM messages WHERE sid=? AND id=? AND kind IN ('assistant','progress')",
     )?;
@@ -636,15 +650,47 @@ pub fn message_part(c: &Connection, sid: &str, id: i64, part: Option<usize>) -> 
     Ok(Value::String(text))
 }
 
+// Do not duplicate a raw JSON payload and its display rows over IPC. Only
+// project on explicit expansion. Copy always reads the untouched tool output.
+pub fn tool_output(c: &Connection, sid: &str, id: i64, view: Option<&str>) -> Result<Value> {
+    let (body, label): (String, String) = c
+        .query_row(
+            "SELECT CASE WHEN ?3 THEN substr(body,1,2600) ELSE body END,label
+         FROM messages WHERE sid=?1 AND id=?2 AND kind='tool'",
+            params![sid, id, view == Some("preview")],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .context("这条工具记录不存在")?;
+    if view == Some("full") && label == "web_search" && body.len() <= 128 * 1024 {
+        if let Ok(mut result) = serde_json::from_str::<Value>(&body) {
+            if let Some(rows) = result.get_mut("results").and_then(Value::as_array_mut) {
+                rows.retain_mut(|row| {
+                    let Some(fields) = row.as_object_mut() else {
+                        return false;
+                    };
+                    fields.retain(|key, v| {
+                        matches!(key.as_str(), "title" | "url" | "snippet") && v.is_string()
+                    });
+                    fields.len() == 3
+                });
+                if !rows.is_empty() {
+                    return Ok(Value::Array(std::mem::take(rows)));
+                }
+            }
+        }
+    }
+    Ok(Value::String(body))
+}
+
 pub fn window(c: &Connection, sid: &str, before: i64, forward: bool) -> Result<Value> {
     // octet_length uses SQLite's stored byte length. Only decode the first page of
     // oversized replies; leave the rest in SQLite until navigation or explicit copy.
     // Keep both page directions as static SQL so SQLite can reuse the statement
     // shape instead of reparsing a formatted query on every history scroll.
     let mut rows = if forward {
-        c.prepare_cached("SELECT id,kind,CASE WHEN kind='tool' THEN substr(body,1,2600) WHEN kind IN ('assistant','progress') AND octet_length(body)>? THEN '' ELSE body END,label,created,job,activity,octet_length(body) FROM messages WHERE sid=? AND id>=? ORDER BY id LIMIT 32")?
+        c.prepare_cached("SELECT id,kind,CASE WHEN kind='tool' THEN substr(body,1,2600) WHEN kind='user' AND activity IS NOT NULL AND json_valid(activity) THEN coalesce(json_extract(activity,'$.workflow_preview'),body) WHEN kind IN ('assistant','progress') AND octet_length(body)>? THEN '' ELSE body END,label,created,job,activity,octet_length(body) FROM messages WHERE sid=? AND id>=? ORDER BY id LIMIT 32")?
     } else {
-        c.prepare_cached("SELECT id,kind,CASE WHEN kind='tool' THEN substr(body,1,2600) WHEN kind IN ('assistant','progress') AND octet_length(body)>? THEN '' ELSE body END,label,created,job,activity,octet_length(body) FROM messages WHERE sid=? AND id<? ORDER BY id DESC LIMIT 32")?
+        c.prepare_cached("SELECT id,kind,CASE WHEN kind='tool' THEN substr(body,1,2600) WHEN kind='user' AND activity IS NOT NULL AND json_valid(activity) THEN coalesce(json_extract(activity,'$.workflow_preview'),body) WHEN kind IN ('assistant','progress') AND octet_length(body)>? THEN '' ELSE body END,label,created,job,activity,octet_length(body) FROM messages WHERE sid=? AND id<? ORDER BY id DESC LIMIT 32")?
     };
     let mut items = Vec::new();
     let mut bytes = 0;
@@ -672,8 +718,39 @@ pub fn window(c: &Connection, sid: &str, before: i64, forward: bool) -> Result<V
             text
         };
         bytes += body.len() + raw.map_or(0, str::len);
-        let activity = raw.and_then(|s| serde_json::from_str::<Value>(s).ok());
-        items.push(json!({"id":id,"kind":kind,"body":body,"parts":parts,"label":label,"time":created,"job":job,"activity":activity}));
+        let activity = raw
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .unwrap_or_default();
+        // Shell and Git previews also supply file links to the final reply.
+        // Keep failures and short text inline. Count the original preview bytes
+        // above so page boundaries stay stable in both directions.
+        let defer = kind == "tool"
+            && activity["ok"] == true
+            && activity["name"] == label
+            && (label == "web_search"
+                || (body.len() >= 1024
+                    && matches!(
+                        label,
+                        "read_file"
+                            | "read_lines"
+                            | "list_files"
+                            | "code_search"
+                            | "code_intel"
+                            | "team_read"
+                            | "read_workflow"
+                            | "write_file"
+                            | "edit_file"
+                            | "web_fetch"
+                    )));
+        let mut item = json!({"id":id,"kind":kind,"body":if defer { "" } else { body },"parts":parts,"label":label,"time":created,"job":job});
+        item["activity"] = activity;
+        if defer {
+            item["deferred"] = Value::Bool(true);
+            if body.len() < length {
+                item["activity"]["more"] = Value::Bool(true);
+            }
+        }
+        items.push(item);
         if bytes >= 64 * 1024 {
             break;
         }
@@ -747,14 +824,30 @@ pub fn enqueue(c: &mut Connection, p: &Value) -> Result<(String, bool)> {
     let model = field(p, "model")?;
     let role = field(p, "role")?;
     let permission = field(p, "permission")?;
-    ensure!(
-        !body.trim().is_empty() && body.len() <= 1024 * 1024,
-        "消息为空或超过 1 MiB"
-    );
+    crate::flows::check_message(body)?;
     validate_permission(permission)?;
     let cfg = settings(&tx)?;
     let delivery = p["delivery"].as_str().unwrap_or(&cfg.prefs.delivery);
     ensure!(matches!(delivery, "queue" | "now"), "发送方式无效");
+    let from_phone = p["from_phone"] == true;
+    if from_phone {
+        ensure!(
+            permission == "ask"
+                && delivery == "queue"
+                && role.is_empty()
+                && p.get("source").is_none()
+                && !body.trim().is_empty()
+                && !body.trim_start().starts_with('/')
+                && !body.contains('\0')
+                && body.chars().count() <= 2000,
+            "手机仅允许提交普通文本任务"
+        );
+    }
+    let permission = if from_phone && cfg.prefs.permission == "read" {
+        "read"
+    } else {
+        permission
+    };
     let selected = cfg.model(model)?;
     let effort = p["effort"].as_str().unwrap_or(&selected.effort);
     selected.validate_effort(effort)?;
@@ -774,10 +867,15 @@ pub fn enqueue(c: &mut Connection, p: &Value) -> Result<(String, bool)> {
             !project.is_empty() || steps.iter().all(|s| s.scope.is_empty()),
             "限定模块时请先选择项目"
         );
-        format!("工作流 · {}", steps[0].prompt.trim())
+        format!("工作流 · {}", short(steps[0].prompt.trim(), 34))
     } else {
         body.trim().lines().next().unwrap_or("新聊天").to_owned()
     };
+    // A linked phone cannot recreate a deleted session or silently switch projects or models.
+    if from_phone {
+        ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND archived=0 AND model=? AND coalesce(project,'')=?)",params![sid,model,project],|r|r.get::<_,bool>(0))?,"手机连接已失效");
+        tx.execute("UPDATE sessions SET title=? WHERE id=? AND title='手机新会话' AND NOT EXISTS(SELECT 1 FROM messages WHERE sid=?) AND NOT EXISTS(SELECT 1 FROM queue WHERE sid=?)",params![short(&title,34),sid,sid,sid])?;
+    }
     let requested = p["auto_delegate"].as_bool().unwrap_or(true);
     tx.execute("INSERT OR IGNORE INTO sessions(id,title,project,model,updated,file_root,auto_delegate) VALUES(?,?,nullif(?,''),?,unixepoch('subsec')*1000,?,?)",params![sid,short(&title,34),project,model,if project.is_empty(){&cfg.prefs.standalone_folder}else{""},requested])?;
     let auto_delegate = cfg.delegates
@@ -815,9 +913,9 @@ pub fn enqueue(c: &mut Connection, p: &Value) -> Result<(String, bool)> {
             params![sid, p["running"].as_str()],
             |r| r.get::<_, bool>(0),
         )?;
-    tx.execute("INSERT INTO queue (id,sid,body,model,permission,role,status,pos,files_only,effort,auto_delegate,sandbox,auto_worktrees,language_servers) VALUES(?,?,?,?,?,?,'queued',
-        (SELECT CASE WHEN ? THEN min(pos)-1 ELSE coalesce(max(pos),0)+1 END FROM queue WHERE sid=?),?,?,?,?,?,?)",
-        params![field(p,"id")?,sid,body,model,permission,role,interrupt,sid,cfg.prefs.files_only,effort,auto_delegate,cfg.prefs.sandbox,cfg.prefs.auto_worktrees,cfg.prefs.language_servers])?;
+    tx.execute("INSERT INTO queue (id,sid,body,model,permission,role,status,pos,files_only,effort,auto_delegate,sandbox,auto_worktrees,language_servers,from_phone) VALUES(?,?,?,?,?,?,'queued',
+        (SELECT CASE WHEN ? THEN min(pos)-1 ELSE coalesce(max(pos),0)+1 END FROM queue WHERE sid=?),?,?,?,?,?,?,?)",
+        params![field(p,"id")?,sid,body,model,permission,role,interrupt,sid,cfg.prefs.files_only,effort,auto_delegate,cfg.prefs.sandbox,cfg.prefs.auto_worktrees,cfg.prefs.language_servers,from_phone])?;
     tx.commit()?;
     Ok((sid.into(), interrupt))
 }
@@ -847,10 +945,7 @@ pub fn edit_queue(c: &mut Connection, p: &Value) -> Result<Value> {
         }
         "save" => {
             let body = field(p, "body")?;
-            ensure!(
-                !body.trim().is_empty() && body.len() <= 1024 * 1024,
-                "消息为空或超过 1 MiB"
-            );
+            crate::flows::check_message(body)?;
             if body.starts_with("/plan ") || body.starts_with("/grill-me ") {
                 let role: String = tx.query_row(
                     "SELECT role FROM queue WHERE id=? AND sid=? AND status='held'",
@@ -968,11 +1063,11 @@ pub fn claim(c: &mut Connection, sid: &str) -> Result<Option<Job>> {
         return Ok(None);
     }
     let mut project = project(&tx, &pid)?;
-    let (mut files_only, effort, auto_delegate, sandbox, auto_worktrees, language_servers): (bool, Option<String>, bool, bool, bool, bool) = tx
+    let (mut files_only, effort, auto_delegate, sandbox, auto_worktrees, language_servers, from_phone): (bool, Option<String>, bool, bool, bool, bool, bool) = tx
         .query_row(
-        "SELECT files_only,effort,auto_delegate,sandbox,auto_worktrees,language_servers FROM queue WHERE id=?",
+        "SELECT files_only,effort,auto_delegate,sandbox,auto_worktrees,language_servers,from_phone FROM queue WHERE id=?",
         [&id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
     )?;
     let cfg = settings(&tx)?;
     if pid.is_empty() && !cfg.prefs.standalone_folder.is_empty() {
@@ -1013,9 +1108,18 @@ pub fn claim(c: &mut Connection, sid: &str) -> Result<Option<Job>> {
     tx.execute("UPDATE queue SET status='running' WHERE id=?", [&id])?;
     tx.execute("DELETE FROM todos WHERE sid=?", [sid])?;
     tx.execute("DELETE FROM goals WHERE sid=?", [sid])?;
-    insert(&tx, sid, &id, "user", &label, &body)?;
+    insert_record(
+        &tx,
+        sid,
+        &id,
+        "user",
+        &label,
+        &body,
+        crate::flows::preview_activity(&body),
+    )?;
     tx.commit()?;
     Ok(Some(Job {
+        from_phone,
         auto_worktrees,
         language_servers,
         scope: String::new(),

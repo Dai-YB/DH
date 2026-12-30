@@ -537,7 +537,7 @@ function ProviderForm(p: {
         </div>
         <Show when={magpie}>
           <p class="gateway-tip">
-            选择具体模型或一个路由组。重试和成员切换由 Magpie 管理。
+            选择具体模型或一个路由组。网关连不上时由 DH 重连，路由切换由 Magpie 管理。
           </p>
         </Show>
         <div class="pair">

@@ -11,7 +11,6 @@ import {
   CircleCheck,
   CircleDashed,
   CircleX,
-  ListChecks,
   LoaderCircle,
   GitBranch,
   CircleStop,
@@ -60,9 +59,11 @@ type Receipt = {
   reason?: string;
   messages: { from: number; to: number; text: string }[];
 };
+const briefs = new Map<string, string>();
 function Member(p: { item: Todo }) {
+  const key = JSON.stringify([sid(), p.item.job, p.item.id]);
   const [data, setData] = createSignal<Receipt>(),
-    [text, setText] = createSignal(""),
+    [text, setText] = createSignal(briefs.get(key) ?? ""),
     [busy, setBusy] = createSignal(false);
   const active = () => ["pending", "running"].includes(p.item.status);
   let revision = 0;
@@ -78,6 +79,7 @@ function Member(p: { item: Todo }) {
     setBusy(true);
     try {
       await api("member_brief", { ...request(), message });
+      briefs.delete(key);
       setText("");
       notify("已投递，成员将在下次请求时处理");
       await load();
@@ -132,7 +134,14 @@ function Member(p: { item: Todo }) {
                 placeholder="补充要求，不中断当前请求"
                 disabled={busy()}
                 value={text()}
-                onInput={(e) => setText(e.currentTarget.value)}
+                onInput={(e) => {
+                  const value = e.currentTarget.value;
+                  setText(value);
+                  briefs.delete(key);
+                  if (value) briefs.set(key, value);
+                  if (briefs.size > 24)
+                    briefs.delete(briefs.keys().next().value!);
+                }}
               />
               <button
                 class="pill"
@@ -151,22 +160,10 @@ function Member(p: { item: Todo }) {
     </>
   );
 }
-export function TodoButton() {
-  const rows = () => page.todos || [];
-  const counts = createMemo(() => {
-    const done = rows().filter((r) => r.status === "done").length;
-    const state =
-      done === rows().length
-        ? "done"
-        : rows().some((r) => r.status === "running")
-          ? "running"
-          : rows().some((r) => r.status === "failed")
-            ? "failed"
-            : rows().find((r) => r.status !== "done")?.status || "pending";
-    return { done, state };
-  });
-  const title = () =>
-    `${labels[counts().state]} ${counts().done}/${rows().length}`;
+export function CrewBoard() {
+  const rows = createMemo(() =>
+    (page.todos || []).filter((t) => t.role && !t.planned),
+  );
   const opened = () => popup() === "todos";
   const close = () => {
     if (opened()) setPopup("");
@@ -176,119 +173,100 @@ export function TodoButton() {
   });
   onCleanup(close);
   return (
-    <Show when={rows().length}>
+    <Show when={opened() && rows().length}>
       <div class="todo-anchor">
-        <button
-          class="todo-badge"
-          title="查看本轮任务清单"
-          aria-expanded={opened()}
-          aria-label={"任务清单 · " + title()}
-          onClick={() => (opened() ? close() : setPopup("todos"))}
-        >
-          <Show when={counts().state === "done"} fallback={<ListChecks />}>
-            <CircleCheck class="todo-check" />
-          </Show>
-          {title()}
-        </button>
-        <Show when={opened()}>
-          <div
-            class="todo-sheet popover"
-            role="region"
-            aria-label="本轮任务清单"
-          >
-            <For each={rows()}>
-              {(t) => (
-                <div
-                  class="todo-item"
-                  data-status={t.status}
-                  title={[
-                    t.planned ? "模型计划" : `第 ${t.id} 项`,
-                    roles[t.role],
-                    labels[t.status],
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                >
-                  {t.status === "done" ? (
-                    <CircleCheck class="todo-check" />
-                  ) : t.status === "running" ? (
-                    <LoaderCircle class="todo-spin" />
-                  ) : t.status === "failed" ? (
-                    <CircleX />
-                  ) : t.status === "pending" ? (
-                    <Circle />
-                  ) : (
-                    <CircleDashed />
-                  )}
-                  <div>
-                    <span>{t.title}</span>
-                    <Show when={t.planned || t.role || t.status !== "done"}>
-                      <small>
-                        {[
-                          t.planned
-                            ? "模型计划"
-                            : t.role
-                              ? `${t.id} · ${roles[t.role] || t.role}`
-                              : "",
-                          t.after.length ? "依赖 " + t.after.join("、") : "",
-                          labels[t.status],
-                          t.messages ? `收到 ${t.messages} 条消息` : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </small>
-                    </Show>
-                    <Show when={t.role && !t.planned}>
-                      <Member item={t} />
-                    </Show>
-                    <Show when={t.tree}>
-                      {(tree) => (
-                        <button
-                          class="todo-tree"
-                          title="在 Git 面板检查此工作树，改动尚未合并"
-                          onClick={() =>
-                            attempt(navigate(undefined, tree(), "git"))
-                          }
-                        >
-                          <GitBranch />
-                          {t.branch}
-                        </button>
-                      )}
-                    </Show>
-                  </div>
-                  <Show
-                    when={
-                      t.role &&
-                      (t.status === "running" || t.status === "pending")
-                    }
-                  >
-                    <button
-                      class="todo-stop"
-                      aria-label={`停止第 ${t.id} 项`}
-                      title="仅停止此项"
-                      onClick={() => attempt(stop(t))}
-                    >
-                      <CircleStop />
-                    </button>
+        <div class="todo-sheet popover" role="region" aria-label="协作成员">
+          <For each={rows()}>
+            {(t) => (
+              <div
+                class="todo-item"
+                data-status={t.status}
+                title={[
+                  t.planned ? "模型计划" : `第 ${t.id} 项`,
+                  roles[t.role],
+                  labels[t.status],
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              >
+                {t.status === "done" ? (
+                  <CircleCheck class="todo-check" />
+                ) : t.status === "running" ? (
+                  <LoaderCircle class="todo-spin" />
+                ) : t.status === "failed" ? (
+                  <CircleX />
+                ) : t.status === "pending" ? (
+                  <Circle />
+                ) : (
+                  <CircleDashed />
+                )}
+                <div>
+                  <span>{t.title}</span>
+                  <Show when={t.planned || t.role || t.status !== "done"}>
+                    <small>
+                      {[
+                        t.planned
+                          ? "模型计划"
+                          : t.role
+                            ? `${t.id} · ${roles[t.role] || t.role}`
+                            : "",
+                        t.after.length ? "依赖 " + t.after.join("、") : "",
+                        labels[t.status],
+                        t.messages ? `收到 ${t.messages} 条消息` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                  </Show>
+                  <Show when={t.role && !t.planned}>
+                    <Member item={t} />
+                  </Show>
+                  <Show when={t.tree}>
+                    {(tree) => (
+                      <button
+                        class="todo-tree"
+                        title="在 Git 面板检查此工作树，改动尚未合并"
+                        onClick={() =>
+                          attempt(navigate(undefined, tree(), "git"))
+                        }
+                      >
+                        <GitBranch />
+                        {t.branch}
+                      </button>
+                    )}
                   </Show>
                 </div>
-              )}
-            </For>
-            <Show
-              when={rows().some(
-                (t) =>
-                  t.role &&
-                  ["failed", "skipped", "cancelled", "interrupted"].includes(
-                    t.status,
-                  ),
-              )}
-            >
-              <button class="pill" onClick={() => setPopup("recover")}>
-                恢复子任务
-              </button>
-            </Show>
-          </div>
-        </Show>
+                <Show
+                  when={
+                    t.role && (t.status === "running" || t.status === "pending")
+                  }
+                >
+                  <button
+                    class="todo-stop"
+                    aria-label={`停止第 ${t.id} 项`}
+                    title="仅停止此项"
+                    onClick={() => attempt(stop(t))}
+                  >
+                    <CircleStop />
+                  </button>
+                </Show>
+              </div>
+            )}
+          </For>
+          <Show
+            when={rows().some(
+              (t) =>
+                t.role &&
+                ["failed", "skipped", "cancelled", "interrupted"].includes(
+                  t.status,
+                ),
+            )}
+          >
+            <button class="pill" onClick={() => setPopup("recover")}>
+              恢复子任务
+            </button>
+          </Show>
+        </div>
       </div>
     </Show>
   );

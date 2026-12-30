@@ -1,8 +1,16 @@
+import { watchMenu } from "./menuDismiss";
 import { language, tr } from "./locale";
 import "./agentActivity.css";
 import { bindWrittenFile, bindArtifact, commandOutput } from "./links";
 import { ActionMenu } from "./ActionMenu";
-import { artifact, openPreview, previewable } from "./artifacts";
+import {
+  artifact,
+  canReveal,
+  locateOutput,
+  onThisComputer,
+  openPreview,
+  previewable,
+} from "./artifacts";
 import { Markdown } from "./Markdown";
 import { hasBrowser, openBrowser, external } from "./browserState";
 import { MessageParts } from "./MessageParts";
@@ -11,6 +19,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -19,7 +28,8 @@ import {
   ChevronRight,
   ChevronDown,
   Globe,
-  Download,
+  FolderOpen,
+  Save,
   CodeXml,
   Image as ImageIcon,
   CircleAlert,
@@ -32,6 +42,9 @@ import {
   SquareTerminal,
   Wrench,
   Sparkles,
+  MessageCircle,
+  UsersRound,
+  Check,
 } from "lucide-solid";
 import {
   api,
@@ -64,6 +77,7 @@ export function activities(items: Item[]) {
       continue;
     }
     if (group && group.items[0].job !== item.job) group = undefined;
+    if (item.kind === "tool" && item.activity?.name === "todo_write") continue;
     const step = item.kind === "tool" || item.kind === "progress";
     // Request metadata alone is not work the user can inspect.
     if (!item.activity?.summary?.trim()) {
@@ -116,6 +130,7 @@ const names: Record<string, string> = {
   team: "已同步团队任务与消息",
   team_read: "已查阅子任务工作树",
   list_files: "已查阅",
+  read_workflow: "已查阅步骤原文",
   read_file: "已读取",
   read_lines: "已按行读取",
   edit_file: "已局部编辑",
@@ -131,11 +146,12 @@ const names: Record<string, string> = {
   browser: "已操作网页",
   ask: "已向你提问",
   goal: "已更新本轮目标",
-  todo_write: "已更新任务清单",
   computer: "已操作授权窗口",
 };
 function summary(items: Item[]) {
   let reads = 0,
+    web = 0,
+    team = 0,
     commands = 0,
     errors = 0,
     other = 0;
@@ -143,21 +159,12 @@ function summary(items: Item[]) {
   for (const item of items) {
     const a = item.activity;
     if (item.kind !== "tool") continue;
-    if (a?.ok === false) errors++;
-    else if (
-      [
-        "read_file",
-        "read_lines",
-        "list_files",
-        "code_search",
-        "code_intel",
-        "team_read",
-        "web_search",
-        "web_fetch",
-      ].includes(a?.name || "")
-    )
-      reads++;
-    else if (a?.name === "shell" || a?.name === "git") commands++;
+    const kind = category(item);
+    if (failed(item)) errors++;
+    else if (kind === "read") reads++;
+    else if (kind === "web") web++;
+    else if (kind === "team") team++;
+    else if (kind === "command") commands++;
     else if (
       a?.path &&
       ["write_file", "edit_file", "save_artifact"].includes(a.name || "")
@@ -168,6 +175,8 @@ function summary(items: Item[]) {
   const en = language() === "en";
   return [
     reads && (en ? `Reviewed ${reads}` : `查阅 ${reads} 项`),
+    web && (en ? "Web lookups: " + web : "网页查阅 " + web + " 次"),
+    team && (en ? "Team updates: " + team : "协作更新 " + team + " 条"),
     commands && (en ? `Commands run: ${commands}` : `执行 ${commands} 个命令`),
     paths.size &&
       (en ? `Files changed: ${paths.size}` : `修改 ${paths.size} 个文件`),
@@ -206,31 +215,59 @@ function FileMark(p: { path: string }) {
     <FileCode2 class="file-symbol" />
   );
 }
-function ToolRow(p: { item: Item }) {
+type SearchHit = { title: string; url: string; snippet: string };
+function ToolRow(p: { item: Item & { deferred?: boolean } }) {
   const [expanded, setExpanded] = createSignal(false);
   const m = p.item,
-    a = m.activity;
-  const [full, setFull] = createSignal<string>(),
+    a = m.activity,
+    owner = sid();
+  const [preview, setPreview] = createSignal<string>(),
+    [full, setFull] = createSignal<string | SearchHit[]>(),
+    [retry, setRetry] = createSignal(false),
     [reading, setReading] = createSignal(false);
-  async function load(copy = false) {
-    if (reading()) return;
+  const output = () => {
+    const value = full();
+    return typeof value === "string" ? value : (preview() ?? m.body);
+  };
+  async function load(action: "preview" | "full" | "copy") {
+    if (reading() || owner !== sid()) return;
     setReading(true);
+    if (action !== "copy") setRetry(false);
     try {
-      const value =
-        full() ??
-        (a?.more
-          ? await api<string>("tool_output", { sid: sid(), id: m.id })
-          : m.body);
-      if (copy) await copyText(value);
-      else if (expanded()) setFull(value);
+      const row = { sid: owner, id: m.id };
+      if (action === "copy") {
+        const value =
+          typeof full() === "string" || (!m.deferred && !a?.more)
+            ? output()
+            : await api<string>("tool_output", row);
+        if (owner === sid()) await copyText(value);
+      } else if (action === "preview") {
+        const text = await api<string>("tool_output", { ...row, view: action });
+        if (owner === sid()) setPreview(text);
+      } else {
+        const result = await api<string | SearchHit[]>("tool_output", {
+          ...row,
+          view: action,
+        });
+        if (owner === sid() && expanded()) setFull(result);
+      }
+    } catch (error) {
+      if (owner !== sid()) return;
+      if (action !== "copy" && m.deferred && preview() === undefined)
+        setRetry(true);
+      throw error;
     } finally {
       setReading(false);
     }
   }
   const search = createMemo(() => {
     if (!expanded() || a?.name !== "web_search" || !a.ok) return;
+    const value = full();
+    if (Array.isArray(value)) return value;
+    // Older hosts supplied JSON in the message body or as raw full output.
+    if (m.deferred || (a.more && value === undefined)) return;
     try {
-      const result = JSON.parse(full() ?? m.body);
+      const result = JSON.parse(value ?? m.body);
       if (Array.isArray(result.results))
         return result.results.filter(
           (row: unknown) =>
@@ -239,41 +276,52 @@ function ToolRow(p: { item: Item }) {
             ["url", "title", "snippet"].every(
               (k) => typeof (row as Record<string, unknown>)[k] === "string",
             ),
-        ) as { title: string; url: string; snippet: string }[];
+        ) as SearchHit[];
     } catch {
       /* A long result may only have its first page loaded. */
     }
   });
-  const icon =
-    a?.ok === false ? (
-      <CircleAlert />
-    ) : ["write_file", "edit_file", "save_artifact"].includes(a?.name || "") ? (
-      <Pencil />
-    ) : a?.path != null ? (
-      <Search />
-    ) : a?.name === "shell" || a?.name === "git" ? (
-      <SquareTerminal />
-    ) : (
-      <Wrench />
-    );
+  const kind = category(m);
+  const icon = failed(m) ? (
+    <CircleAlert />
+  ) : kind === "web" ? (
+    <Globe />
+  ) : kind === "team" ? (
+    <MessageCircle />
+  ) : ["write_file", "edit_file", "save_artifact"].includes(a?.name || "") ? (
+    <Pencil />
+  ) : a?.path != null ? (
+    <Search />
+  ) : a?.name === "shell" || a?.name === "git" ? (
+    <SquareTerminal />
+  ) : (
+    <Wrench />
+  );
   return (
     <details
       class="tool-entry"
       onToggle={(e) => {
         setExpanded(e.currentTarget.open);
-        if (!expanded()) setFull(undefined);
+        if (!expanded()) {
+          if (a?.more) setFull(undefined);
+        } else if (
+          m.deferred &&
+          preview() === undefined &&
+          full() === undefined
+        )
+          attempt(load(a?.more ? "preview" : "full"));
       }}
     >
       <summary
         title={a?.command || a?.path || m.label}
-        classList={{ danger: a?.ok === false }}
+        classList={{ danger: failed(m) }}
       >
         {icon}
         <Show when={a?.command}>
           {(cmd) => (
             <>
               <span class="cmd-state">
-                {a?.ok === false ? "未完成" : "已执行"}
+                {failed(m) ? "未完成" : kind === "web" ? "已搜索" : "已执行"}
               </span>
               <span class="ellipsis cmd-preview">
                 {a?.description || cmd()}
@@ -282,10 +330,10 @@ function ToolRow(p: { item: Item }) {
           )}
         </Show>
         <Show when={!a?.command}>
-          <span>
-            {a?.ok === false
-              ? `未完成 · ${a.name}`
-              : names[a?.name || ""] || m.label}
+          <span class="ellipsis">
+            {failed(m)
+              ? `未完成 · ${a?.name || m.label}`
+              : a?.description || names[a?.name || ""] || m.label}
           </span>
           <Show when={a?.path}>
             {(path) => (
@@ -330,39 +378,50 @@ function ToolRow(p: { item: Item }) {
       </summary>
       <Show when={expanded()}>
         <div class="tool-result">
-          <Show when={a?.command}>
-            <pre class="command-source">{a?.command}</pre>
-          </Show>
           <div class="row">
-            <small class="spacer ellipsis">{a?.path || m.label}</small>
+            <small class="spacer ellipsis">
+              {a?.path || (a?.name === "shell" ? "Shell" : m.label)}
+            </small>
             <Show when={a?.duration != null}>
               <span class="action-duration">{duration(a!.duration!)}</span>
             </Show>
-            <Show when={a?.more && full() === undefined}>
+            <Show when={retry() || (a?.more && full() === undefined)}>
               <button
                 class="small"
                 disabled={reading()}
-                onClick={() => attempt(load())}
+                onClick={() =>
+                  attempt(load(retry() && a?.more ? "preview" : "full"))
+                }
               >
-                {reading() ? "读取中…" : "查看完整输出"}
+                {retry() ? tr("重试") : reading() ? "读取中…" : "查看完整输出"}
               </button>
             </Show>
             <button
               disabled={reading()}
               aria-label="复制工具结果"
               title="复制工具结果"
-              onClick={() => attempt(load(true))}
+              onClick={() => attempt(load("copy"))}
             >
               <Copy />
             </button>
           </div>
+          <Show when={a?.command}>
+            <pre class="command-source">{a?.command}</pre>
+          </Show>
           <Show
             when={search()?.length}
             fallback={
               <pre>
                 {a?.name === "shell" || a?.name === "git"
-                  ? commandOutput((full() ?? m.body) || "无输出", a.project)
-                  : (full() ?? m.body) || "无输出"}
+                  ? commandOutput(output() || "无输出", a.project)
+                  : output() ||
+                    (retry()
+                      ? language() === "en"
+                        ? "Read failed"
+                        : "读取失败"
+                      : reading()
+                        ? "读取中…"
+                        : "无输出")}
               </pre>
             }
           >
@@ -396,6 +455,15 @@ function ToolRow(p: { item: Item }) {
               )}
             </For>
           </Show>
+          <Show when={kind === "command" && a?.ok != null}>
+            <div
+              class="command-outcome"
+              classList={{ danger: a?.ok === false }}
+            >
+              {a?.ok ? <Check /> : <CircleAlert />}
+              {a?.ok ? tr("成功") : tr("失败")}
+            </div>
+          </Show>
         </div>
       </Show>
     </details>
@@ -411,7 +479,7 @@ const activeCommand = () =>
 function CurrentCommand() {
   return (
     <div class="running-command" title={activeCommand()}>
-      <SquareTerminal />
+      {live.phase === "执行 web_search" ? <Globe /> : <SquareTerminal />}
       <span class="cmd-state">
         {live.requests.length ? "等待授权" : "执行中"}
       </span>
@@ -419,81 +487,154 @@ function CurrentCommand() {
     </div>
   );
 }
-function ToolGroup(p: { items: Item[]; latest: boolean; expanded?: boolean }) {
+function failed(m: Item) {
+  return m.activity?.ok === false || m.label?.startsWith("失败 子任务 ");
+}
+function category(m: Item) {
+  const name = m.activity?.name || "";
+  if (["shell", "git"].includes(name)) return "command";
+  if (["web_search", "web_fetch"].includes(name)) return "web";
+  if (
+    [
+      "read_file",
+      "read_lines",
+      "list_files",
+      "code_search",
+      "code_intel",
+      "team_read",
+      "read_workflow",
+    ].includes(name)
+  )
+    return "read";
+  if (
+    ["team", "delegate", "member_brief"].includes(name) ||
+    /^(启动|完成|失败) 子任务 /.test(m.label)
+  )
+    return "team";
+  return "";
+}
+function ToolGroup(p: { items: Item[] }) {
   const [open, setOpen] = createSignal(false);
-  const running = () =>
-    p.latest && p.items[0].job === live.running && !!activeCommand();
-  const commands = () =>
-    p.items.every(
-      (m) => m.activity?.name === "shell" || m.activity?.name === "git",
-    );
+  const kind = category(p.items[0]);
+  const label = createMemo(() => {
+    const count = p.items.length;
+    if (language() === "en") return summary(p.items);
+    if (kind === "command") return "已运行 " + count + " 条命令";
+    if (kind === "team") {
+      const messages = p.items.filter(
+        (m) =>
+          m.activity?.name === "member_brief" ||
+          m.activity?.description?.includes("发送消息"),
+      ).length;
+      return messages === count
+        ? "已发送 " + count + " 条协作消息"
+        : "协作更新 " + count + " 条";
+    }
+    return summary(p.items);
+  });
   return (
-    <details
-      class="tool-group"
-      open={!!p.expanded}
-      onToggle={(e) => setOpen(e.currentTarget.open)}
-    >
+    <details class="tool-group" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        {commands() ? <SquareTerminal /> : <Pencil />}
-        <span>
-          {running() && commands()
-            ? `${live.requests.length ? "等待授权" : "正在执行"} · 第 ${p.items.length + 1} 条命令`
-            : summary(p.items) + (running() ? "，1 条命令处理中" : "")}
-        </span>
+        {kind === "command" ? (
+          <SquareTerminal />
+        ) : kind === "web" ? (
+          <Globe />
+        ) : kind === "team" ? (
+          <UsersRound />
+        ) : (
+          <Search />
+        )}
+        <span>{label()}</span>
         <ChevronRight class="disclose" />
       </summary>
       <Show when={open()}>
         <div class="tool-rows">
           <For each={p.items}>{(m) => <ToolRow item={m} />}</For>
-          <Show when={running()}>
-            <CurrentCommand />
-          </Show>
         </div>
       </Show>
     </details>
   );
 }
 
+// Only the provider's public summary is eligible for a preview. Tool output,
+// request metadata and the thinking flag are never used to synthesize one.
+function summaryLine(text: string, running = false) {
+  const slice = running
+    ? text.slice(-240).trimEnd()
+    : text.slice(0, 240).trimStart();
+  const line = running
+    ? slice.slice(slice.lastIndexOf("\n") + 1)
+    : slice.split("\n", 1)[0];
+  return line
+    .replace(/^\s*#{1,6}\s+/, "")
+    .replaceAll("**", "")
+    .trim();
+}
+function SavedSummary(p: { text: string; direct: boolean }) {
+  const [open, setOpen] = createSignal(p.direct);
+  return (
+    <details
+      class="thought-summary"
+      open={open()}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary>
+        <Sparkles />
+        {tr("思考摘要")}
+        <Show when={!open() && summaryLine(p.text)}>
+          {(line) => <span class="summary-preview ellipsis">{line()}</span>}
+        </Show>
+        <ChevronRight class="disclose" />
+      </summary>
+      <Show when={open()}>
+        <Markdown text={p.text} clipped={false} />
+      </Show>
+    </details>
+  );
+}
+
 function Timeline(p: { items: Item[]; expanded?: boolean }) {
-  // Consecutive tools fold together, but never across a visible progress message.
+  // Public narration stays mounted when toggling a finished turn. Never promote
+  // a provider summary or a draft awaiting a file write into the reply.
+  const visible = createMemo(() =>
+    p.expanded === false
+      ? p.items.filter((m) => m.kind === "progress" && m.label !== "待写入")
+      : p.items,
+  );
+  // Group adjacent actions of one kind only. Preambles and edits stay in place.
   const tools = createMemo(() => {
     const groups = new Map<number, Item[]>();
     let rows: Item[] | undefined;
-    for (const m of p.items) {
+    for (const m of visible()) {
       if (m.kind !== "tool") {
         rows = undefined;
         continue;
       }
-      if (
-        ["write_file", "edit_file", "save_artifact"].includes(
-          m.activity?.name || "",
-        )
-      ) {
+      const kind = category(m);
+      // A failed action is independently inspectable, even during a long
+      // burst of successful reads. Never fold it into a success count.
+      if (!kind || failed(m)) {
         groups.set(m.id, [m]);
         rows = undefined;
         continue;
       }
-      if (!rows) groups.set(m.id, (rows = []));
+      if (!rows || category(rows[0]) !== kind || m.activity?.summary?.trim())
+        groups.set(m.id, (rows = []));
       rows.push(m);
     }
     return groups;
   });
   return (
     <div class="timeline">
-      <For each={p.items}>
+      <For each={visible()}>
         {(m) => (
           <>
-            <Show when={m.activity?.summary?.trim()}>
+            <Show when={p.expanded !== false && m.activity?.summary?.trim()}>
               {(text) => (
-                <section class="thought-summary" aria-label={tr("思考摘要")}>
-                  <Show when={!p.expanded || p.items.length > 1}>
-                    <div class="row">
-                      <Sparkles />
-                      {tr("思考摘要")}
-                    </div>
-                  </Show>
-                  <Markdown text={text()} clipped={false} />
-                </section>
+                <SavedSummary
+                  text={text()}
+                  direct={!!p.expanded && p.items.length === 1}
+                />
               )}
             </Show>
             <Show
@@ -523,12 +664,16 @@ function Timeline(p: { items: Item[]; expanded?: boolean }) {
             </Show>
             <Show when={tools().get(m.id)}>
               {(rows) => (
-                <Show when={rows().length > 1} fallback={<ToolRow item={m} />}>
-                  <ToolGroup
-                    items={rows()}
-                    expanded={p.expanded}
-                    latest={rows().at(-1) === p.items.at(-1)}
-                  />
+                <Show
+                  when={
+                    rows().length > 1 ||
+                    (p.expanded == null &&
+                      category(m) === "command" &&
+                      m.activity?.ok === true)
+                  }
+                  fallback={<ToolRow item={m} />}
+                >
+                  <ToolGroup items={rows()} />
                 </Show>
               )}
             </Show>
@@ -585,7 +730,12 @@ export function ArtifactCards(p: { items: Item[] }) {
               </span>
               <span class="artifact-meta">
                 <strong class="ellipsis">{name}</strong>
-                <small class="ellipsis">{type}</small>
+                <small class="ellipsis">
+                  {onThisComputer()
+                    ? tr("已保存到本机")
+                    : tr("已保存到远程项目")}{" "}
+                  · {type}
+                </small>
               </span>
               <span class="artifact-open">{tr("打开")}</span>
             </button>
@@ -593,6 +743,28 @@ export function ArtifactCards(p: { items: Item[] }) {
               label={tr("文件操作") + " " + name}
               icon={<ChevronDown />}
             >
+              <Show when={canReveal()}>
+                <button
+                  onClick={() =>
+                    attempt(
+                      locateOutput(path, local ? item.id : undefined, true),
+                    )
+                  }
+                >
+                  <FolderOpen />
+                  {tr("在文件夹中显示")}
+                </button>
+              </Show>
+              <Show when={onThisComputer()}>
+                <button
+                  onClick={() =>
+                    attempt(locateOutput(path, local ? item.id : undefined))
+                  }
+                >
+                  <Copy />
+                  {tr("复制路径")}
+                </button>
+              </Show>
               <Show when={html || svg}>
                 <button
                   onClick={() =>
@@ -610,15 +782,13 @@ export function ArtifactCards(p: { items: Item[] }) {
                   {tr("查看源码")}
                 </button>
               </Show>
-              <Show
-                when={local}
-                fallback={
-                  <button onClick={() => showWrittenFile(a.project!, { path })}>
-                    <Pencil />
-                    {tr("在项目中编辑")}
-                  </button>
-                }
-              >
+              <Show when={!local}>
+                <button onClick={() => showWrittenFile(a.project!, { path })}>
+                  <Pencil />
+                  {tr("在项目中编辑")}
+                </button>
+              </Show>
+              <Show when={a.name === "save_artifact"}>
                 <button
                   onClick={() =>
                     attempt(
@@ -626,7 +796,7 @@ export function ArtifactCards(p: { items: Item[] }) {
                     )
                   }
                 >
-                  <Download />
+                  <Save />
                   {tr("另存为")}
                 </button>
               </Show>
@@ -641,6 +811,13 @@ export function ArtifactCards(p: { items: Item[] }) {
 export function Activity(p: { group: Turn }) {
   const [expanded, setExpanded] = createSignal(false);
   const stats = createMemo(() => summary(p.group.items));
+  const hasDetails = () =>
+    p.group.items.some(
+      (m) =>
+        m.kind === "tool" ||
+        m.label === "待写入" ||
+        !!m.activity?.summary?.trim(),
+    );
   const files = createMemo(() => {
     const paths = new Set<string>();
     for (const { activity: a } of p.group.items) {
@@ -665,35 +842,42 @@ export function Activity(p: { group: Turn }) {
         </div>
       }
     >
-      <details
-        class="turn-activity completed"
-        onToggle={(e) => setExpanded(e.currentTarget.open)}
-      >
-        <summary>
-          <Show
-            when={p.group.elapsed != null}
-            fallback={
-              <span class="ellipsis">
-                {stats() ||
-                  (p.group.items.some((m) => m.activity?.summary?.trim())
-                    ? tr("思考摘要")
-                    : tr("工作过程"))}
-              </span>
-            }
+      <div class="turn-activity completed">
+        <Show when={hasDetails()}>
+          <button
+            class="activity-toggle"
+            aria-expanded={expanded()}
+            onClick={() => setExpanded(!expanded())}
           >
-            <span class="action-duration" title={stats() || undefined}>
-              {tr("用时")} {duration(p.group.elapsed!)}
-            </span>
-            <Show when={stats()}>
-              <span class="step-count ellipsis">{stats()}</span>
+            <Show
+              when={p.group.elapsed != null}
+              fallback={
+                <span class="ellipsis">
+                  {stats() ||
+                    (p.group.items.some((m) => m.activity?.summary?.trim())
+                      ? tr("思考摘要")
+                      : tr("工作过程"))}
+                </span>
+              }
+            >
+              <span class="action-duration" title={stats() || undefined}>
+                {tr("用时")} {duration(p.group.elapsed!)}
+              </span>
+              <Show
+                when={
+                  stats() ||
+                  (p.group.items.some((m) => m.activity?.summary?.trim()) &&
+                    tr("思考摘要"))
+                }
+              >
+                {(title) => <span class="step-count ellipsis">{title()}</span>}
+              </Show>
             </Show>
-          </Show>
-          <ChevronRight class="disclose" />
-        </summary>
-        <Show when={expanded()}>
-          <Timeline items={p.group.items} expanded />
+            <ChevronRight class="disclose" />
+          </button>
         </Show>
-      </details>
+        <Timeline items={p.group.items} expanded={expanded()} />
+      </div>
       <Show when={!expanded() && files().length > 0}>
         <div class="written-files">
           <For each={files()}>
@@ -718,16 +902,10 @@ export function ReplyMenu(p: { id: number }) {
   let menu!: HTMLDivElement;
   createEffect(() => {
     if (!open()) return;
-    // WebView2 accessibility focus can pass through a null relatedTarget inside the menu.
-    const outside = (e: Event) => {
-      if (!menu.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("focusin", outside, true);
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("focusin", outside, true);
-    });
+    watchMenu(
+      (node) => menu.contains(node),
+      () => setOpen(false),
+    );
   });
   return (
     <div
@@ -786,6 +964,7 @@ const phases: Record<string, string> = {
   team: "正在同步团队任务",
   team_read: "正在查阅子任务工作树",
   list_files: "正在浏览目录",
+  read_workflow: "正在查阅步骤原文",
   read_file: "正在读取文件",
   read_lines: "正在按行读取",
   edit_file: "正在局部编辑",
@@ -799,7 +978,6 @@ const phases: Record<string, string> = {
   browser: "等待网页操作授权",
   ask: "等待你的回复",
   goal: "正在更新目标",
-  todo_write: "正在更新任务清单",
   workflow: "正在执行工作流",
   computer: "等待窗口操作授权",
 };
@@ -905,6 +1083,39 @@ function FileProgress() {
   );
 }
 
+// Follow appended public updates until the reader scrolls up. No scroll
+// listener or scheduled layout work is needed while the disclosure is shut.
+function LiveDetails() {
+  let body!: HTMLDivElement;
+  let follow = true;
+  createEffect(() => {
+    if (!live.summary || !follow) return;
+    const frame = requestAnimationFrame(() => {
+      if (follow) body.scrollTop = body.scrollHeight;
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
+  return (
+    <div
+      ref={body}
+      class="summary-body"
+      onScroll={() => {
+        follow = body.scrollHeight - body.clientHeight - body.scrollTop <= 12;
+      }}
+    >
+      <Show when={!!live.summary?.trim()}>
+        <LiveSummary />
+      </Show>
+      <Show when={live.file}>
+        <FileProgress />
+      </Show>
+      <Show when={activeCommand()}>
+        <CurrentCommand />
+      </Show>
+    </div>
+  );
+}
+
 export function LiveActivity() {
   let line!: HTMLDivElement;
   const [visible, setVisible] = createSignal(!document.hidden);
@@ -941,15 +1152,27 @@ export function LiveActivity() {
     if (["等待模型", "正在响应"].includes(label)) return "工作中";
     return label.startsWith("执行 ") ? phases[label.slice(3)] || label : label;
   });
+  const [expanded, setExpanded] = createSignal(false);
+  const filename = () => live.file?.path?.split(/[\\/]/).pop();
+  const inspectable = createMemo(
+    () => !!(live.file || activeCommand() || /\S/.test(live.summary || "")),
+  );
+  // A new response can carry its first summary in the reset event itself.
+  // Do not inherit the old disclosure state when there is no empty frame.
+  createEffect(
+    on([() => live.running, () => live.revision, inspectable], () =>
+      setExpanded(false),
+    ),
+  );
   const preview = createMemo(() => {
-    const summary = live.summary?.trimEnd() || "";
-    return summary
-      .slice(summary.lastIndexOf("\n") + 1)
-      .trimStart()
-      .replace(/\*\*/g, "");
+    if (expanded() || live.file || activeCommand() || !live.summary) return "";
+    return summaryLine(live.summary, true);
   });
   return (
-    <div class="turn-activity live-activity">
+    <div
+      class="turn-activity live-activity"
+      classList={{ "writing-file": !!live.file }}
+    >
       <div
         class="activity-line"
         ref={line}
@@ -957,36 +1180,41 @@ export function LiveActivity() {
       >
         <WorkingMark />
         <Show
-          when={!!preview()}
+          when={inspectable()}
           fallback={
             <span class="running-label" role="status">
               {tr(phase())}
             </span>
           }
         >
-          <details class="live-summary">
-            <summary title={tr("思考摘要")}>
+          <details
+            class="live-summary"
+            open={expanded()}
+            onToggle={(e) => setExpanded(e.currentTarget.open)}
+          >
+            <summary>
               <span class="running-label" role="status">
                 {tr(phase())}
               </span>
-              <span class="live-excerpt" aria-hidden="true">
-                <span>{preview()}</span>
-              </span>
+              <Show when={preview()}>
+                {(text) => (
+                  <span class="summary-preview">
+                    <span class="preview-tail">{text()}</span>
+                  </span>
+                )}
+              </Show>
+              <Show when={filename()}>
+                <span class="ellipsis live-path">{filename()}</span>
+              </Show>
               <ChevronRight class="disclose" />
             </summary>
-            <div class="summary-body">
-              <LiveSummary />
-            </div>
+            <Show when={expanded()}>
+              <LiveDetails />
+            </Show>
           </details>
         </Show>
         <WorkClock visible={visible()} />
       </div>
-      <Show when={live.file && (live.file.path || live.file.excerpt)}>
-        <FileProgress />
-      </Show>
-      <Show when={activeCommand()}>
-        <CurrentCommand />
-      </Show>
     </div>
   );
 }

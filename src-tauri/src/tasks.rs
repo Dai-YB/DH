@@ -1,4 +1,4 @@
-//! Per-turn execution records and a separate, model-maintained checklist.
+//! Per-turn execution records, dependencies and team handoffs.
 use crate::store::{short, Job, Settings};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
@@ -208,6 +208,7 @@ pub fn validate_structure(steps: &[Step]) -> Result<()> {
             );
         }
         ensure!(!step.prompt.trim().is_empty(), "步骤 {} 的任务为空", i + 1);
+        ensure!(!step.prompt.contains('\0'), "步骤 {} 含无效字符", i + 1);
         for (k, d) in step.after.iter().enumerate() {
             ensure!(
                 *d < i && !step.after[..k].contains(d),
@@ -268,47 +269,6 @@ pub fn operation(call: &crate::provider::Call) -> Step {
         scope: String::new(),
         after: vec![],
     }
-}
-
-// The scheduler only issues positive IDs. Negative slots keep plan replacement
-// independent of child IDs, dependency edges, receipts and cancellation handles.
-pub fn write_plan(db: &Connection, job: &Job, args: &Value) -> Result<String> {
-    let items = args["items"].as_array().context("缺少待办数组")?;
-    ensure!(items.len() <= 32, "本轮计划最多 32 项");
-    let tx = db.unchecked_transaction()?;
-    tx.execute(
-        "DELETE FROM todos WHERE sid=? AND job=? AND idx<0",
-        params![job.sid, job.id],
-    )?;
-    let mut running = false;
-    for (i, item) in items.iter().enumerate() {
-        let title = item["title"].as_str().context("缺少待办标题")?.trim();
-        ensure!(
-            !title.is_empty() && title.chars().count() <= 160 && !title.contains(char::is_control),
-            "待办标题应为 1 至 160 个可见字符"
-        );
-        let state = match item["status"].as_str() {
-            Some("pending") => "pending",
-            Some("in_progress") if !running => {
-                running = true;
-                "running"
-            }
-            Some("completed") => "done",
-            _ => anyhow::bail!("待办状态无效，最多一项进行中"),
-        };
-        tx.execute(
-            "INSERT INTO todos(sid,job,idx,title,role,deps,state) VALUES(?,?,?,?,'','[]',?)",
-            params![
-                job.sid,
-                job.id,
-                i as i64 - 32,
-                crate::history_export::redact(title),
-                state
-            ],
-        )?;
-    }
-    tx.commit()?;
-    Ok(format!("已更新本轮计划，共 {} 项", items.len()))
 }
 
 pub fn append(db: &Connection, job: &Job, cfg: &Settings, steps: &[Step]) -> Result<usize> {
@@ -415,12 +375,25 @@ pub fn brief_member(
         "请输入 1–2048 字节的补充要求"
     );
     let text = crate::history_export::redact(text);
-    let changed=db.execute("INSERT INTO team_messages(sid,origin,sender,recipient,body)
+    let tx = db.unchecked_transaction()?;
+    let changed=tx.execute("INSERT INTO team_messages(sid,origin,sender,recipient,body)
         SELECT c.sid,c.origin,0,c.idx,?4 FROM child_runs c JOIN queue q ON q.sid=c.sid AND q.id=c.attempt
         WHERE c.sid=?1 AND c.attempt=?2 AND c.idx=?3 AND c.accepting_mail=1 AND c.state IN ('pending','running') AND q.status='running'
         AND (SELECT count(*) FROM team_messages m WHERE m.sid=c.sid AND m.origin=c.origin)<64",
         params![sid,attempt,idx,text])?;
     ensure!(changed == 1, "成员已结束、任务已切换或本轮消息数已达上限");
+    crate::store::insert_record(
+        &tx,
+        sid,
+        attempt,
+        "tool",
+        "协作消息",
+        &text,
+        Some(
+            json!({"name":"member_brief","ok":true,"description":format!("已向成员 #{idx} 发送消息")}),
+        ),
+    )?;
+    tx.commit()?;
     Ok(())
 }
 

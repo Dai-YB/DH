@@ -27,7 +27,6 @@ import {
   Unplug,
   Workflow,
   Upload,
-  Bell,
   Folder,
 } from "lucide-solid";
 import {
@@ -63,40 +62,81 @@ import { RetrySettings } from "./RequestSettings";
 import { Usage } from "./Usage";
 import { Personalization } from "./Personalization";
 import { Memory } from "./Memory";
-import { Row } from "./SettingRow";
+import { Row, saveControl } from "./SettingRow";
+import { StorageSettings } from "./StorageSettings";
 import { Models } from "./Providers";
 import { modelLabel } from "./models";
 const requestSearch =
   "请求模板 默认请求模板 模板库 高级 UA User-Agent 请求头 Codex Claude Gemini 自定义 Request profiles Advanced headers";
+const notificationSearch = "通知 任务完成提醒 后台提醒 notifications";
+const fontSearch = "界面字体 内容字体 等宽字体 界面字号 内容字号 代码字号 高级 字体 字号 interface content monospace font size typography";
+const storageSearch =
+  "本地存储 管理 会话轨迹 轨迹目录 预览轨迹 日志目录 缓存目录 复制路径 引用到输入框 当日日志 清理缓存 JSONL local storage chat trace preview rollout log cache export copy path";
+const sshSearch =
+  "SSH OpenSSH 远程项目 远程工作区 主机 测试连接 remote workspace host remote project";
+const hostSearch =
+  "控制此电脑 允许智能体请求操作内置网页 允许智能体请求操作窗口 内置浏览器 截图 点击 填写 滚动 窗口控制 电脑操作 网页操作 控制窗口 browser computer window this computer";
+const desktopSearch = "控制其他设备 远程桌面 other devices remote desktop";
+const agentAdvanced =
+  "高级选项 让主模型规划分工 为编程子任务创建独立工作树 Git worktree plan roles";
+const agentRoles = "角色模型 领域专家 写作 资料调研 方案策划 role models";
+const match = (text: string, term: string) => {
+  const haystack = text.toLowerCase();
+  return term
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => haystack.includes(word));
+};
 const mainPages = [
   [
     "general",
     "常规",
     Settings2,
-    "发送消息 队列 排队 直接发送 快捷键 语言 启动 聊天 网络 代理 重试 断线 重连 文件 归档 开机",
+    "发送消息 任务运行中 队列 排队发送 直接发送 发送快捷键 应用语言 回复语言 启动界面 聊天 网络代理 断线重试次数 重连 自动归档不活跃的聊天 language shortcut queue send startup proxy retries reconnect archive " +
+      notificationSearch +
+      " " +
+      (!mobile
+        ? "项目外聊天文件夹 默认输出目录 保存位置 standalone folder "
+        : "") +
+      (platform.os === "windows"
+        ? "登录时启动 开机 默认文件打开位置 文件资源管理器 记事本 程序目录 会话与设置目录 app folder settings folder " +
+          storageSearch
+        : ""),
   ],
   [
     "appearance",
     "外观",
     Palette,
-    "主题 深色 浅色 字号 字体 代码 行号 换行 高对比度 颜色 强调色 背景 前景 动态效果 全宽 半透明 侧边栏 拼写检查 指针 高级",
+    fontSearch +
+      " 主题 深色 浅色 代码 行号 换行 高对比度 颜色 强调色 背景 前景 动态效果 全宽 半透明 侧边栏 拼写检查 指针 appearance theme dark light contrast code",
   ],
-  ["notifications", "通知", Bell, "提醒 任务完成"],
-  ["keyboard", "键盘快捷键", Keyboard, "快捷键 键盘 命令"],
+  [
+    "keyboard",
+    "键盘快捷键",
+    Keyboard,
+    "快捷键 键盘 命令 换行 keyboard shortcuts",
+  ],
   ["archive", "已归档的聊天", Archive, "恢复"],
   ["import", "导入", Upload, "导入聊天 JSON Claude Code Codex"],
-  ["usage", "使用统计", ChartNoAxesCombined, "用量 Token 趋势 模型 活动"],
+  [
+    "usage",
+    "使用统计",
+    ChartNoAxesCombined,
+    "用量 Token 趋势 模型 活动 usage",
+  ],
   [
     "models",
     "模型设置",
     Cpu,
-    "服务商 模型与 API 地址 Key 供应商 思考强度 连接 " + requestSearch,
+    "服务商 模型与 API 地址 Key 供应商 思考强度 流式输出 测试连接 测试工具 上下文窗口 最大输出 Magpie provider streaming reasoning effort " +
+      requestSearch,
   ],
   [
     "remote",
     "连接",
     Server,
-    "SSH 远程项目 远程工作区 主机 连接 控制此电脑 控制其他设备",
+    sshSearch +
+      (platform.os === "windows" ? " " + hostSearch + " " + desktopSearch : ""),
   ],
   [
     "personalization",
@@ -108,16 +148,28 @@ const mainPages = [
     "permissions",
     "工具权限",
     ShieldCheck,
-    "新聊天默认权限 Windows 系统沙箱 本地语言服务 智能体仅限项目文件 PowerShell 文件写入",
+    "新聊天默认权限 只读 按需确认 完全访问 文件写入 permissions read only ask first full access " +
+      (!mobile
+        ? "本地语言服务 智能体仅限项目文件 language servers LSP files only "
+        : "") +
+      (platform.os === "windows" ? "Windows 系统沙箱 PowerShell sandbox" : ""),
   ],
   ["memory", "记忆", FileText, "全局记忆 项目记忆 Markdown memory"],
   [
     "agents",
     "子智能体",
     Bot,
-    "调度 组队 分工 协作 角色 领域专家 写作 资料调研 方案策划",
+    "启用子智能体与工作流 调度 按任务自动组队 协作 subagents team " +
+      agentAdvanced +
+      " " +
+      agentRoles,
   ],
-  ["context", "上下文压缩", Layers, "自动 摘要 阈值 token compact"],
+  [
+    "context",
+    "上下文压缩",
+    Layers,
+    "自动压缩上下文 手动压缩 摘要 触发阈值 token compact threshold",
+  ],
   ["skills", "Skills · 技能", FileText, ""],
   ["flows", "工作流模板", Workflow, "复用 流程 参数 /run /check"],
   ["mcp", "MCP 服务", Unplug, ""],
@@ -141,8 +193,14 @@ function Agents() {
           role="switch"
           checked={cfg.delegates}
           onChange={(e) => {
-            setRole("");
-            attempt(update({ delegates: e.currentTarget.checked }));
+            const delegates = e.currentTarget.checked;
+            saveControl(
+              e.currentTarget,
+              update({ delegates }).then(() => {
+                if (!delegates) setRole("");
+              }),
+              () => cfg.delegates,
+            );
           }}
         />
       </Row>
@@ -150,16 +208,13 @@ function Agents() {
         <SwitchRow
           field="smart_teams"
           label={tr("按任务自动组队")}
-          note={tr("关闭后仍可用 /team 发起协作。")}
+          note={tr(
+            "小改直接处理，跨模块任务按依赖分工。关闭后可用 /team 组队。",
+          )}
         />
       </Show>
-      <SwitchRow
-        field="show_todos"
-        label={tr("显示任务清单")}
-        note={tr("在输入框上方查看进度。")}
-      />
       <Show when={!mobile || cfg.delegates}>
-        <details>
+        <details data-setting="agent-advanced">
           <summary>
             <SlidersHorizontal />
             {tr("高级选项")}
@@ -183,7 +238,7 @@ function Agents() {
           </Show>
         </details>
       </Show>
-      <details>
+      <details data-setting="agent-roles">
         <summary>
           <Bot />
           {tr("角色模型")}
@@ -218,10 +273,10 @@ function Agents() {
               <select
                 aria-label={roles[r]}
                 onChange={(e) =>
-                  attempt(
-                    update({
-                      routes: { [r]: e.currentTarget.value },
-                    }),
+                  saveControl(
+                    e.currentTarget,
+                    update({ routes: { [r]: e.currentTarget.value } }),
+                    () => cfg.routes[r] || "",
                   )
                 }
               >
@@ -275,7 +330,7 @@ function Extensions(p: { kind: string }) {
     setEditing({ ...editing()!, ...data });
   }
   async function apply(e: Extension, remove = false) {
-    const rest = cfg.extensions.filter((x) => x.id !== e.id);
+    const original = editing();
     if (e.kind === "flow") {
       if (remove && !(await ask("移除工作流模板？", e.name, "移除", true)))
         return;
@@ -288,18 +343,26 @@ function Extensions(p: { kind: string }) {
           "请使用 1–64 位字母、数字、点、横线或下划线，且不能与内置命令重名",
         );
       if (
-        rest.some(
+        cfg.extensions.some(
           (x) =>
-            x.kind === "skill" && x.name.toLowerCase() === e.name.toLowerCase(),
+            x.id !== e.id &&
+            x.kind === "skill" &&
+            x.name.toLowerCase() === e.name.toLowerCase(),
         )
       )
         return notify("同名技能已存在，请更换名称");
     }
-    if (!remove) {
-      const at = cfg.extensions.findIndex((x) => x.id === e.id);
-      rest.splice(at < 0 ? rest.length : at, 0, e);
-    }
-    await update({ extensions: rest });
+    // Resolve the list after earlier configuration changes have committed.
+    await save(() => {
+      const extensions = cfg.extensions.slice();
+      const at = extensions.findIndex((x) => x.id === e.id);
+      if (remove) {
+        if (at >= 0) extensions.splice(at, 1);
+      } else if (at < 0) extensions.push(e);
+      else extensions[at] = e;
+      return { extensions };
+    });
+    if (editing() !== original) return;
     setEditing(undefined);
     setNotice("");
     setSkillUrl("");
@@ -334,8 +397,12 @@ function Extensions(p: { kind: string }) {
       : kind() === "skill"
         ? "导入 SKILL.md 或从 HTTPS 下载 Markdown。下载内容只作为提示词保存，不会执行脚本，默认不启用。"
         : kind() === "mcp"
-          ? "使用 stdio 启动本机 MCP 服务。每次工具调用前均需确认。"
-          : "工具执行前或执行后运行本地命令，每次运行都需要授权。";
+          ? tr(
+              "使用 stdio 启动本机 MCP 服务。完全访问时智能体可直接调用，「按需确认」模式下逐次确认。",
+            )
+          : tr(
+              "在本地项目的工具执行前后运行命令。完全访问时直接执行，「按需确认」模式下逐次确认。",
+            );
   return (
     <>
       <p>{note()}</p>
@@ -370,8 +437,14 @@ function Extensions(p: { kind: string }) {
                   <input
                     type="checkbox"
                     checked={e.enabled}
-                    onChange={() =>
-                      attempt(apply({ ...e, enabled: !e.enabled }))
+                    aria-label={e.name}
+                    onChange={(event) =>
+                      saveControl(
+                        event.currentTarget,
+                        apply({ ...e, enabled: event.currentTarget.checked }),
+                        () =>
+                          !!cfg.extensions.find((x) => x.id === e.id)?.enabled,
+                      )
                     }
                   />
                   <button onClick={() => setEditing({ ...e })}>
@@ -573,7 +646,6 @@ function SwitchRow(p: {
   note: string;
   field:
     | "restore_chat"
-    | "show_todos"
     | "smart_teams"
     | "plan_teams"
     | "auto_worktrees"
@@ -592,7 +664,11 @@ function SwitchRow(p: {
         aria-label={p.label}
         checked={cfg.prefs[p.field]}
         onChange={(e) =>
-          attempt(savePreferences({ [p.field]: e.currentTarget.checked }))
+          saveControl(
+            e.currentTarget,
+            savePreferences({ [p.field]: e.currentTarget.checked }),
+            () => cfg.prefs[p.field],
+          )
         }
       />
     </Row>
@@ -610,10 +686,12 @@ function Preference(p: {
         aria-label={p.label}
         onChange={(e) => {
           const v = e.currentTarget.value;
-          attempt(
+          saveControl(
+            e.currentTarget,
             savePreferences({
               [p.field]: p.field === "archive_days" ? Number(v) : v,
             }),
+            () => String(cfg.prefs[p.field]),
           );
         }}
       >
@@ -633,7 +711,9 @@ function ToolPermissions() {
     <>
       <Row
         label={tr("新聊天默认权限")}
-        note="不改变当前任务或队列。重新打开已有聊天时，完全访问需重新开启。"
+        note={tr(
+          "不改变当前任务或队列。重新打开已有聊天时，完全访问需重新开启。",
+        )}
       >
         <select
           aria-label={tr("新聊天默认权限")}
@@ -658,31 +738,55 @@ function ToolPermissions() {
         <Show when={platform.os === "windows"}>
           <SwitchRow
             field="sandbox"
-            label="Windows 系统沙箱"
-            note="PowerShell 在无网络的临时项目副本中运行，命令改动不回写。内置写入仍可修改原文件。禁用智能体 Git、钩子、MCP、窗口控制和 SSH。"
+            label={tr("Windows 系统沙箱")}
+            note={tr(
+              "仅用于 Windows 本地任务。PowerShell 在无网络的临时副本中运行，改动不回写。内置写入仍可修改原文件。",
+            )}
           />
         </Show>
         <SwitchRow
           field="language_servers"
-          label="本地语言服务"
-          note="按需启动已安装的语言服务器，查询定义、引用和诊断。仅在信任的项目启用。智能体在只读、仅文件或沙箱模式下无法调用。"
+          label={tr("本地语言服务")}
+          note={tr(
+            cfg.prefs.files_only || cfg.prefs.sandbox
+              ? "当前受工具权限限制，智能体无法启动语言服务。"
+              : "仅在受信任的本地项目启用。智能体可按需启动已安装的语言服务器，只读任务不可用。",
+          )}
         />
         <SwitchRow
           field="files_only"
           label={tr("智能体仅限项目文件")}
-          note="新任务和子任务只能使用项目文件工具，写入仍需遵守权限。关闭命令、Git、MCP 和钩子，不限制手动操作。"
+          note={tr(
+            "关闭智能体命令、联网搜索、Git、MCP、钩子和电脑操作。文件写入仍遵循权限，不限制手动操作。",
+          )}
         />
       </Show>
     </>
   );
 }
 function General() {
+  const outputPath = () =>
+    displayPath(
+      cfg.prefs.standalone_folder || platform.output_dir || tr("默认输出目录"),
+    );
   async function folder(clear: boolean) {
+    if (
+      clear &&
+      !(await ask(
+        tr("恢复默认目录？"),
+        tr("原目录中的文件会保留。恢复后，旧聊天将无法再访问原授权目录。"),
+        tr("恢复默认"),
+      ))
+    )
+      return;
     if (
       !clear &&
       !(await ask(
         "为新聊天授权文件夹？",
-        "仅新建的项目外聊天可读取所选目录。写入仍按聊天权限确认，不会为它启用命令执行、Git 或 MCP。请选择专用目录。",
+        "新建的独立聊天可读取所选文件夹，写入仍按聊天权限确认。请选择专用目录。" +
+          (cfg.prefs.standalone_folder
+            ? "更改后旧聊天将无法再访问原授权目录，已有文件不会移动。"
+            : ""),
         "选择目录",
       ))
     )
@@ -698,7 +802,7 @@ function General() {
         note={
           mobile
             ? "屏幕键盘回车换行，点击箭头发送。"
-            : `Shift + Enter 始终换行。${modifier} + Shift + E 展开或收起输入框。`
+            : tr("Shift + Enter 始终换行。")
         }
       >
         <Show when={!mobile} fallback={<span>{modifier} + Enter</span>}>
@@ -706,7 +810,11 @@ function General() {
             aria-label={tr("发送快捷键")}
             value={cfg.shortcut}
             onChange={(e) =>
-              attempt(savePreferences({ shortcut: e.currentTarget.value }))
+              saveControl(
+                e.currentTarget,
+                savePreferences({ shortcut: e.currentTarget.value }),
+                () => String(cfg.shortcut),
+              )
             }
           >
             <option value="">Enter</option>
@@ -727,10 +835,12 @@ function General() {
           aria-label={tr("任务运行中")}
           value={cfg.prefs.delivery}
           onChange={(e) =>
-            attempt(
+            saveControl(
+              e.currentTarget,
               savePreferences({
                 delivery: e.currentTarget.value as Preferences["delivery"],
               }),
+              () => cfg.prefs.delivery,
             )
           }
         >
@@ -739,32 +849,36 @@ function General() {
         </select>
       </Row>
       <h2 class="pref-heading">{tr("常规")}</h2>
+      <Preference
+        label={tr("任务完成提醒")}
+        field="notifications"
+        choices={{ background: "仅后台时", always: "始终提醒", off: "关闭" }}
+      />
       <Show when={!mobile}>
-        <Row
-          label={tr("项目外聊天文件夹")}
-          note={tr("仅用于新建的独立聊天，不会移动已有文件。")}
-        >
-          <span
-            class="folder-path ellipsis"
-            title={cfg.prefs.standalone_folder}
-          >
-            {displayPath(cfg.prefs.standalone_folder) || "未授权"}
-          </span>
+        <Row label={tr("项目外聊天文件夹")} note={outputPath()}>
+          <Show when={platform.os === "windows"}>
+            <button
+              title={tr("打开保存位置")}
+              aria-label={tr("打开保存位置")}
+              onClick={() =>
+                attempt(api("desktop_settings", { action: "outputs" }))
+              }
+            >
+              <Folder />
+            </button>
+          </Show>
           <button class="pill" onClick={() => attempt(folder(false))}>
             {tr("更改")}
           </button>
           <Show when={cfg.prefs.standalone_folder}>
-            <button
-              aria-label="撤销文件夹授权"
-              title="撤销文件夹授权"
-              onClick={() => attempt(folder(true))}
-            >
-              <X />
+            <button class="pill" onClick={() => attempt(folder(true))}>
+              {tr("恢复默认")}
             </button>
           </Show>
         </Row>
       </Show>
       <Show when={platform.os === "windows"}>
+        <StorageSettings />
         <Preference
           label={tr("默认文件打开位置")}
           field="opener"
@@ -781,7 +895,11 @@ function General() {
           aria-label={tr("回复语言")}
           value={cfg.prefs.language}
           onChange={(e) =>
-            attempt(savePreferences({ language: e.currentTarget.value }))
+            saveControl(
+              e.currentTarget,
+              savePreferences({ language: e.currentTarget.value }),
+              () => String(cfg.prefs.language),
+            )
           }
         >
           <option value="auto">{tr("跟随对话")}</option>
@@ -798,10 +916,12 @@ function General() {
           aria-label={tr("启动界面")}
           value={cfg.prefs.restore_chat ? "last" : "new"}
           onChange={(e) =>
-            attempt(
+            saveControl(
+              e.currentTarget,
               savePreferences({
                 restore_chat: e.currentTarget.value === "last",
               }),
+              () => (cfg.prefs.restore_chat ? "last" : "new"),
             )
           }
         >
@@ -849,7 +969,6 @@ function KeyboardPage() {
     ["搜索聊天", "K"],
     ["切换侧栏", "B"],
     ["设置", ","],
-    ["在输入框展开 / 收起", "Shift + E"],
     ["循环切换思考强度", "T"],
   ];
   return (
@@ -864,7 +983,9 @@ function KeyboardPage() {
         )}
       </For>
       <Row label={tr("发送消息")}>
-        <kbd>{cfg.shortcut === "ctrl" ? `${modifier} + ` : ""}Enter</kbd>
+        <kbd>
+          {mobile || cfg.shortcut === "ctrl" ? `${modifier} + ` : ""}Enter
+        </kbd>
       </Row>
       <Row label="输入换行">
         <kbd>Shift + Enter</kbd>
@@ -884,7 +1005,11 @@ function CodeStyle() {
           aria-label="代码主题"
           value={cfg.prefs.code_theme}
           onChange={(e) =>
-            attempt(savePreferences({ code_theme: e.currentTarget.value }))
+            saveControl(
+              e.currentTarget,
+              savePreferences({ code_theme: e.currentTarget.value }),
+              () => String(cfg.prefs.code_theme),
+            )
           }
         >
           <option value="auto">跟随界面</option>
@@ -892,12 +1017,16 @@ function CodeStyle() {
           <option value="dark">{tr("深色")}</option>
         </select>
       </Row>
-      <Row label="等宽字体" note="未安装所选字体时使用系统等宽字体。">
+      <Row label={tr("等宽字体")} note="未安装所选字体时使用系统等宽字体。">
         <select
-          aria-label="等宽字体"
+          aria-label={tr("等宽字体")}
           value={cfg.prefs.code_font}
           onChange={(e) =>
-            attempt(savePreferences({ code_font: e.currentTarget.value }))
+            saveControl(
+              e.currentTarget,
+              savePreferences({ code_font: e.currentTarget.value }),
+              () => String(cfg.prefs.code_font),
+            )
           }
         >
           <option>Consolas</option>
@@ -910,7 +1039,11 @@ function CodeStyle() {
         <select
           aria-label={tr("代码字号")}
           onChange={(e) =>
-            attempt(savePreferences({ code_size: +e.currentTarget.value }))
+            saveControl(
+              e.currentTarget,
+              savePreferences({ code_size: +e.currentTarget.value }),
+              () => String(cfg.prefs.code_size),
+            )
           }
         >
           <For each={Array.from({ length: 10 }, (_, i) => i + 11)}>
@@ -957,7 +1090,12 @@ function ContextSettings() {
           disabled={!cfg.prefs.auto_compact}
           value={cfg.prefs.threshold}
           onChange={(e) =>
-            attempt(savePreferences({ threshold: +e.currentTarget.value }))
+            saveControl(
+              e.currentTarget,
+              savePreferences({ threshold: +e.currentTarget.value }),
+              () => String(cfg.prefs.threshold),
+              () => !cfg.prefs.auto_compact,
+            )
           }
         >
           <For each={[60, 70, 80, 90]}>
@@ -984,27 +1122,79 @@ export function Settings() {
       !mobile || !["hooks", "mcp", "personalization", "remote"].includes(id),
   );
   let panel!: HTMLElement;
-  const results = createMemo(() =>
-    pages.filter((x) =>
-      `${x[1]} ${tr(x[1])} ${x[3]}`
-        .toLowerCase()
-        .includes(filter().trim().toLowerCase()),
-    ),
-  );
+  const results = createMemo(() => {
+    const term = filter().trim().toLowerCase();
+    const hits = pages.filter(([id, label, , keywords]) =>
+      match([id, label, tr(label), keywords].join(" "), term),
+    );
+    if (!term) return hits;
+    const rank = ([id, label]: (typeof pages)[number]) =>
+      [id, label, tr(label)].some((v) => v.toLowerCase() === term)
+        ? 0
+        : [label, tr(label)].some((v) => v.toLowerCase().includes(term))
+          ? 1
+          : 2;
+    return hits.sort((a, b) => rank(a) - rank(b));
+  });
   async function pick(id: string) {
+    const term = filter().trim();
     if (id !== settings()) {
       if (!(await leaveFile())) return;
       setSettings(id);
     } else panel.scrollTop = 0;
-    const term = filter().trim().toLowerCase();
-    if (id === "models" && term && requestSearch.toLowerCase().includes(term)) {
-      requestAnimationFrame(() => {
-        if (panel.isConnected && settings() === "models")
-          panel
-            .querySelector<HTMLButtonElement>("button.model-advanced")
-            ?.click();
-      });
-    }
+    if (!term || compactLayout()) return;
+    requestAnimationFrame(() => {
+      if (!panel.isConnected || settings() !== id || filter().trim() !== term)
+        return;
+      let target: HTMLElement | null = null;
+      if (id === "models" && match(requestSearch, term)) {
+        panel
+          .querySelector<HTMLButtonElement>("button.model-advanced")
+          ?.click();
+        return;
+      }
+      if (id === "general" && match(notificationSearch, term)) {
+        target = panel.querySelector('[aria-label="' + tr("任务完成提醒") + '"]');
+      } else if (id === "general" && match(storageSearch, term)) {
+        target = panel.querySelector(".storage-manage");
+        if (target?.getAttribute("aria-expanded") === "false") target.click();
+      } else if (id === "remote") {
+        const tab =
+          term !== "连接" && match(sshSearch, term)
+            ? "ssh"
+            : match(desktopSearch, term)
+              ? "connect"
+              : "host";
+        panel
+          .querySelector<HTMLButtonElement>('[data-connection="' + tab + '"]')
+          ?.click();
+      } else if (id === "agents") {
+        const key = match(agentAdvanced, term)
+          ? "agent-advanced"
+          : match(agentRoles, term)
+            ? "agent-roles"
+            : "";
+        const details = panel.querySelector<HTMLDetailsElement>(
+          '[data-setting="' + key + '"]',
+        );
+        if (details) {
+          details.open = true;
+          target = details;
+        }
+      }
+      target ??=
+        [...panel.querySelectorAll<HTMLElement>(".setting-row")].find((row) =>
+          match(row.querySelector("strong")?.textContent || "", term),
+        ) || null;
+      if (id === "appearance") {
+        const advanced = panel.querySelector<HTMLDetailsElement>(".appearance-advanced");
+        if (advanced && (advanced.contains(target) || match(fontSearch, term))) {
+          advanced.open = true;
+          target ??= advanced.querySelector("summary");
+        }
+      }
+      target?.scrollIntoView({ block: "center" });
+    });
   }
   createEffect(() => {
     settings();
@@ -1013,7 +1203,7 @@ export function Settings() {
   return (
     <div class="settings-view">
       <aside
-        aria-label="设置导航"
+        aria-label={tr("设置导航")}
         class="side settings-side"
         onKeyDown={(e) => {
           if (e.key === "Escape" && filter()) {
@@ -1151,18 +1341,6 @@ export function Settings() {
           </Show>
           <Show when={settings() === "usage"}>
             <Usage />
-          </Show>
-          <Show when={settings() === "notifications"}>
-            <Preference
-              label={tr("任务完成提醒")}
-              field="notifications"
-              note="后台任务完成时显示提醒。Windows 任务栏按未读会话计数，打开对应会话后清除。"
-              choices={{
-                background: "仅后台时",
-                always: "始终提醒",
-                off: "关闭",
-              }}
-            />
           </Show>
           <Show when={settings() === "keyboard"}>
             <KeyboardPage />

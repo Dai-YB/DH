@@ -1,20 +1,20 @@
 .effort-control {
   --rail-blue: #0888f8;
-  --thumb: 30px;
+  --thumb: 22px;
   min-width: 0;
 }
 .model-options .effort-control {
-  max-width: 360px;
-  margin: 12px auto;
+  max-width: 288px;
+  margin: 8px auto;
 }
 .effort-head {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) 28px;
+  grid-template-columns: 24px minmax(0, 1fr) 24px;
   align-items: start;
 }
 .effort-control .effort-head button {
-  min-height: 28px;
-  width: 28px;
+  min-height: 24px;
+  width: 24px;
   padding: 4px;
   justify-content: center;
   color: var(--muted);
@@ -22,7 +22,15 @@
 .effort-control .effort-head button svg:last-child {
   margin: 0;
 }
+.effort-current[aria-expanded="true"] svg {
+  transform: rotate(-90deg);
+}
+.effort-head button.effort-reset svg {
+  width: 14px;
+  height: 14px;
+}
 .effort-caption {
+  grid-column: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -32,7 +40,7 @@
 }
 .effort-caption strong {
   color: light-dark(#075db2, #75bcff);
-  font-size: 1.12rem;
+  font-size: 1rem;
   font-weight: 600;
 }
 .effort-control .effort-head .effort-current {
@@ -46,15 +54,15 @@
 }
 .effort-range {
   position: relative;
-  margin-top: 8px;
-  height: 34px;
+  margin-top: 4px;
+  height: 28px;
 }
 .effort-track {
   display: flex;
   align-items: center;
   justify-content: space-between;
   position: absolute;
-  inset: 5px 0;
+  inset: 6px 0;
   border-radius: 99px;
   background: light-dark(#e9e9e9, #47494e);
   padding-inline: calc(var(--thumb) / 2 - 2px);

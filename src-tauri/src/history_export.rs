@@ -226,28 +226,51 @@ pub fn set_bookmark(db: &Connection, sid: &str, id: i64, saved: bool) -> Result<
     Ok(json!(true))
 }
 
-// Sharing is opt-in and distinct from exporting task logs: never include tool payloads or metadata.
-pub fn share(db: &Connection, sid: &str, before: i64) -> Result<Value> {
-    let mut stmt=db.prepare("SELECT id,kind,body FROM messages WHERE sid=? AND id<? AND kind IN ('user','assistant') ORDER BY id DESC")?;
-    let mut rows = stmt.query(params![sid, before])?;
-    let mut messages = Vec::new();
-    let mut bytes = 0;
-    let mut more = None;
+// Keep the two share formats in lockstep. The preview is a single snapshot;
+// a local Markdown export can stream arbitrarily long histories to disk.
+pub fn share(
+    db: &Connection,
+    sid: &str,
+    through: i64,
+    mut file: Option<&mut dyn std::io::Write>,
+) -> Result<Value> {
+    let mut stmt = db.prepare(
+        "SELECT id,kind,body FROM messages WHERE sid=? AND id<=?
+         AND (kind IN ('user','assistant') OR (kind='progress' AND label='进度')) ORDER BY id",
+    )?;
+    let mut rows = stmt.query(params![sid, through])?;
+    let mut text = Some(String::new());
+    let mut count = 0usize;
+    let mut last = 0i64;
     while let Some(row) = rows.next()? {
         let body = row.get_ref(2)?.as_str()?;
         if body.trim().is_empty() {
             continue;
         }
-        if !messages.is_empty() && (messages.len() >= 200 || bytes + body.len() > 2 * 1024 * 1024) {
-            more = Some(row.get::<_, i64>(0)? + 1);
-            break;
+        let heading = match row.get_ref(1)?.as_str()? {
+            "user" => "## 我",
+            "progress" => "## 助手 · 进度",
+            _ => "## 助手",
+        };
+        last = row.get(0)?;
+        let separator = if count == 0 { "" } else { "\n\n" };
+        count += 1;
+        if let Some(out) = file.as_mut() {
+            write!(out, "{separator}{heading}\n\n{}", redact(body))?;
+        } else if let Some(buffer) = text.as_mut() {
+            let clean = redact(body);
+            if buffer.len() + separator.len() + heading.len() + 2 + clean.len() > 16 * 1024 * 1024 {
+                // Never send a truncated snapshot to the public link service.
+                text = None;
+            } else {
+                buffer.push_str(separator);
+                buffer.push_str(heading);
+                buffer.push_str("\n\n");
+                buffer.push_str(&clean);
+            }
         }
-        let clean = redact(body);
-        bytes += clean.len();
-        messages.push(json!({"kind":row.get::<_,String>(1)?,"body":clean}));
     }
-    messages.reverse();
-    Ok(json!({"items":messages,"before":more}))
+    Ok(json!({"text":text,"count":count,"last":last}))
 }
 
 impl Snapshot {

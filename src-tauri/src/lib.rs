@@ -12,9 +12,15 @@ mod flows;
 mod history_export;
 mod imports;
 mod memory;
+#[cfg(desktop)]
+mod output_actions;
+#[cfg(windows)]
+mod phone;
 mod provider;
 mod recovery;
 mod runtime;
+mod share_link;
+mod sidebar;
 mod skills;
 mod store;
 #[cfg(windows)]
@@ -23,6 +29,10 @@ mod tasks;
 mod templates;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod trace_rows;
+#[cfg(windows)]
+mod traces;
 #[cfg(windows)]
 mod updates;
 mod usage;
@@ -315,6 +325,7 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
     let _using_project = if matches!(
         cmd,
         "send"
+            | "output_location"
             | "workflow_preview"
             | "resume_child"
             | "worktree_add"
@@ -336,6 +347,22 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
         None
     };
     match cmd {
+        #[cfg(desktop)]
+        "output_location" => {
+            let file = if !p["message"].is_null() {
+                let message = p["message"].as_i64().context("无效文件记录")?;
+                artifacts::location(&core, sid, message).await?
+            } else {
+                let project = store::project(&core.conn(), pid)?;
+                let file = workspace::local(&project, field(&p, "path")?).await?;
+                ensure!(
+                    tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_file()),
+                    "本地文件已移除"
+                );
+                file
+            };
+            return output_actions::perform(&core, &file, &p).await;
+        }
         #[cfg(desktop)]
         "artifact_read" | "artifact_export" => {
             let message = p["message"].as_i64().context("无效的文件记录")?;
@@ -392,10 +419,35 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
             return Ok(json!(folder));
         }
         #[cfg(windows)]
+        "phone" => {
+            let app = core.app.as_ref().context("应用尚未就绪")?;
+            return phone::command(&core, &app.state::<phone::Sharing>(), &p).await;
+        }
+        #[cfg(windows)]
+        "hide_to_tray" => {
+            let app = core.app.as_ref().context("应用尚未就绪")?;
+            ensure!(
+                app.tray_by_id(taskbar::TRAY).is_some(),
+                "系统托盘不可用，窗口将保持打开"
+            );
+            app.get_webview_window("main")
+                .context("主窗口不可用")?
+                .hide()?;
+            return Ok(Value::Null);
+        }
+        #[cfg(windows)]
         "taskbar_badge" => {
             let count = p["count"].as_u64().context("未读数无效")?;
             if let Some(win) = core.app.as_ref().and_then(|a| a.get_webview_window("main")) {
                 win.set_overlay_icon(taskbar::badge(count))?;
+                if let Some(icon) = win.app_handle().tray_by_id(taskbar::TRAY) {
+                    let label = if count == 0 {
+                        "DH".to_string()
+                    } else {
+                        format!("DH · {count} 个未读会话")
+                    };
+                    let _ = icon.set_tooltip(Some(label));
+                }
             }
             // A presentation-only update must not trigger another index read.
             return Ok(Value::Null);
@@ -409,12 +461,52 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
             }
         }
         #[cfg(windows)]
+        "storage_paths" | "trace_reference" | "trace_export" | "trace_clear_cache" => {
+            let traces = core.traces.clone();
+            let op = cmd.to_owned();
+            let sid = sid.to_owned();
+            return tauri::async_runtime::spawn_blocking(move || match op.as_str() {
+                "storage_paths" => traces.paths(),
+                "trace_clear_cache" => traces.clear(),
+                _ => traces.export(&sid, op == "trace_reference"),
+            })
+            .await?;
+        }
+        #[cfg(windows)]
         "desktop_settings" => {
             let windows = std::path::PathBuf::from(
                 std::env::var_os("SystemRoot").context("Windows directory unavailable")?,
             );
             let mut command = std::process::Command::new(windows.join("explorer.exe"));
             match field(&p, "action")? {
+                kind @ ("log" | "rollout" | "cache") => {
+                    let paths = core.traces.paths()?;
+                    command.arg(field(&paths, kind)?);
+                }
+                "app_data" => {
+                    command.arg(dunce::simplified(&core.data));
+                }
+                "program" => {
+                    let exe = std::env::current_exe()?;
+                    command.arg(dunce::simplified(exe.parent().context("程序目录不可用")?));
+                }
+                "outputs" => {
+                    let configured = settings(&core.conn())?.prefs.standalone_folder;
+                    let path = if configured.is_empty() {
+                        let root = artifacts::workspace_home(&core)?;
+                        let path = workspace::local(&root, artifacts::WORKSPACE).await?;
+                        tokio::fs::create_dir_all(&path).await?;
+                        workspace::local(&root, artifacts::WORKSPACE).await?
+                    } else {
+                        let path = std::path::PathBuf::from(configured);
+                        ensure!(
+                            path.is_absolute() && path.is_dir() && path.canonicalize()? == path,
+                            "文件夹已更改，请重新选择"
+                        );
+                        path
+                    };
+                    command.arg(dunce::simplified(&path));
+                }
                 "startup" => {
                     command.arg("ms-settings:startupapps");
                 }
@@ -471,8 +563,17 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
             );
             #[cfg(not(windows))]
             let (channel, updates) = (std::env::consts::OS, false);
+            #[cfg(desktop)]
+            let output_dir = artifacts::workspace_home(&core).ok().map(|home| {
+                std::path::PathBuf::from(home.path)
+                    .join(artifacts::WORKSPACE)
+                    .components()
+                    .collect::<std::path::PathBuf>()
+            });
+            #[cfg(not(desktop))]
+            let output_dir: Option<String> = None;
             return Ok(
-                json!({"os":std::env::consts::OS, "shell":workspace::shell(false), "version":env!("CARGO_PKG_VERSION"), "channel":channel, "updates":updates}),
+                json!({"output_dir":output_dir,"os":std::env::consts::OS, "shell":workspace::shell(false), "version":env!("CARGO_PKG_VERSION"), "channel":channel, "updates":updates}),
             );
         }
         "memory" => return memory::edit(&core, &p).await,
@@ -527,19 +628,7 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
                 match op.as_str() {
                     "search" => {
                         let _slot = search_slot;
-                        let term = field(&p, "term")?.trim();
-                        ensure!(!term.is_empty() && term.chars().count() <= 512, "请输入 1 至 512 个字符");
-                        // The UI pages IDs in sidebar order. Avoid a lowercase copy of every
-                        // message when the query contains no case-sensitive SQLite characters.
-                        let fold = term.bytes().any(|b| b.is_ascii_alphabetic());
-                        let mut stmt = tx.prepare("SELECT s.id FROM sessions s WHERE archived=0 AND
-                            (instr(lower(title),lower(?1))>0 OR EXISTS (SELECT 1 FROM messages m
-                            WHERE m.sid=s.id AND kind IN ('user','assistant') AND
-                            CASE WHEN ?2 THEN instr(lower(body),lower(?1)) ELSE instr(body,?1) END > 0))
-                            ORDER BY updated DESC")?;
-                        let ids = stmt.query_map(rusqlite::params![term,fold], |row| row.get::<_, String>(0))?
-                            .collect::<rusqlite::Result<Vec<_>>>()?;
-                        Ok(json!(ids))
+                        sidebar::search(&tx, field(&p, "term")?)
                     }
                     "usage" => usage::summary(&tx),
                     "message_part" => store::message_part(
@@ -552,24 +641,27 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
                             Some(p["part"].as_u64().context("缺少消息分段序号")? as usize)
                         },
                     ),
-                    "share_preview" => {
-                        history_export::share(&tx, &sid, p["before"].as_i64().unwrap_or(i64::MAX))
-                    }
-                    "turn_preview" => history_export::turn_preview(&tx, &sid, p["id"].as_i64().context("缺少消息 ID")?),
+                    "share_preview" => history_export::share(&tx, &sid, i64::MAX, None),
+                    "turn_preview" => history_export::turn_preview(
+                        &tx,
+                        &sid,
+                        p["id"].as_i64().context("缺少消息 ID")?,
+                    ),
                     "turn_bookmarks" => history_export::bookmarks(&tx, &sid),
                     _ => history_export::turns(&tx, &sid, p["anchor"].as_i64().unwrap_or(i64::MAX)),
                 }
             })
             .await?;
         }
+        "share_publish" => return share_link::publish(&p).await,
         #[cfg(desktop)]
         "share_save" => {
-            use tokio::io::AsyncWriteExt;
-            let text = field(&p, "text")?;
-            ensure!(
-                !text.is_empty() && text.len() <= 4 * 1024 * 1024,
-                "请缩小分享范围"
-            );
+            let last = p["last"]
+                .as_i64()
+                .filter(|n| *n > 0)
+                .context("没有可保存的对话")?;
+            let sid = sid.to_owned();
+            let path = core.data.join("dh.sqlite");
             let Some(file) = rfd::AsyncFileDialog::new()
                 .set_title("保存分享副本")
                 .add_filter("Markdown", &["md"])
@@ -586,15 +678,29 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("md")),
                 "请保存为 .md 文件"
             );
-            let mut out = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(file.path())
-                .await
-                .context("请选择可写入的新文件，已有文件不会被覆盖")?;
-            out.write_all(text.as_bytes()).await?;
-            out.sync_all().await?;
-            return Ok(json!(true));
+            return tauri::async_runtime::spawn_blocking(move || {
+                let db = rusqlite::Connection::open_with_flags(
+                    path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )?;
+                let mut out = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(file.path())
+                    .context("请选择可写入的新文件，已有文件不会被覆盖")?;
+                let result = (|| -> Result<Value> {
+                    let saved = history_export::share(&db, &sid, last, Some(&mut out))?;
+                    ensure!(saved["last"] == last, "会话已变化，请重新打开分享窗口");
+                    out.sync_all()?;
+                    Ok(json!(true))
+                })();
+                if result.is_err() {
+                    drop(out);
+                    let _ = std::fs::remove_file(file.path());
+                }
+                result
+            })
+            .await?;
         }
         "request_presets" => return Ok(json!(templates::presets())),
         "latest_reply" => {
@@ -604,15 +710,7 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
         }
         "tool_output" => {
             let id = p["id"].as_i64().context("缺少工具记录 ID")?;
-            let text: String = core
-                .conn()
-                .query_row(
-                    "SELECT body FROM messages WHERE sid=? AND id=? AND kind='tool'",
-                    params![sid, id],
-                    |row| row.get(0),
-                )
-                .context("这条工具记录不存在")?;
-            return Ok(Value::String(text));
+            return store::tool_output(&core.conn(), sid, id, p["view"].as_str());
         }
         "config" => return Ok(json!(settings(&core.conn())?)),
         "save" => return configure(&core, &p),
@@ -773,7 +871,7 @@ async fn handle(core: Arc<Core>, cmd: &str, p: Value) -> Result<Value> {
             web::launch(field(&p, "url")?, field(&p, "target")?)?;
             return Ok(Value::Null);
         }
-        "index" => return core.index(),
+        "index" => return core.sidebar(&p["version"]),
         "trajectory" => {
             return store::trajectory(&core.conn(), sid, p["before"].as_i64().unwrap_or(i64::MAX))
         }
@@ -1177,6 +1275,24 @@ pub fn run() {
             let core = Core::new(Some(app.handle().clone()), data)?;
             #[cfg(windows)]
             updates::cleanup(&core.data, previous);
+            #[cfg(windows)]
+            if let Err(error) = taskbar::setup_tray(app.handle()) {
+                eprintln!("无法初始化系统托盘: {error}");
+            }
+            #[cfg(windows)]
+            {
+                app.manage(phone::Sharing::default());
+                let handle = app.handle().clone();
+                let c = core.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = phone::command(
+                        &c,
+                        &handle.state::<phone::Sharing>(),
+                        &json!({"action":"status"}),
+                    )
+                    .await;
+                });
+            }
             app.manage(core);
             Ok(())
         })

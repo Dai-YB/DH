@@ -27,7 +27,7 @@ import {
   ShieldAlert,
   Shield,
   Copy,
-  Bot,
+  SlidersHorizontal,
   Workflow,
   Paperclip,
   FileText,
@@ -39,6 +39,7 @@ import {
   MessagesSquare,
 } from "lucide-solid";
 import { Activity, activities, ArtifactCards, ReplyMenu } from "./Activity";
+import { fileReferences } from "./artifacts";
 import { TurnRail } from "./TurnRail";
 import { Markdown } from "./Markdown";
 import { streamReveal } from "./streamReveal";
@@ -87,7 +88,13 @@ import {
   type Item,
   type Permission,
 } from "./state";
-import { EditMessage, ModelButtons, ModelPicker } from "./ChatControls";
+import {
+  EditMessage,
+  RequestFailure,
+  ModelButtons,
+  ModelPicker,
+  modelPanelOpen,
+} from "./ChatControls";
 import {
   collapsePaste,
   editVisible,
@@ -100,7 +107,7 @@ import {
 } from "./pasteCards";
 import "./pasteCards.css";
 import { commandPrefix, slashMenu, skillNames } from "./Commands";
-import { TodoButton } from "./Todos";
+import { CrewBoard } from "./Todos";
 import { browserOverlay } from "./browserState";
 function displayPrompt(body: string, preview = false) {
   if (!body.startsWith("/workflow ")) return body;
@@ -126,12 +133,14 @@ function displayPrompt(body: string, preview = false) {
 function Message(props: {
   item: Item;
   turn?: Item[];
+  files?: Item[];
   atTail: boolean;
   pin: () => void;
 }) {
   const m = props.item;
   const [full, setFull] = createSignal(false),
     [editing, setEditing] = createSignal(false);
+  const requestFailure = m.kind === "error";
   // Keep ordinary code answers intact, including the closing fence and copy action.
   const limit = m.kind === "assistant" ? Infinity : 6000;
   const clipped = () => !full() && m.body.length > limit;
@@ -156,7 +165,7 @@ function Message(props: {
             m.label &&
             m.kind !== "user" &&
             m.kind !== "assistant" &&
-            !(m.kind === "error" && m.activity)
+            !requestFailure
           }
         >
           <div class="msg-label">{m.label}</div>
@@ -164,19 +173,21 @@ function Message(props: {
         <Show
           when={m.kind === "assistant"}
           fallback={
-            <div class="plain">
-              <Show
-                when={m.kind === "user" && commandPrefix(content())}
-                fallback={content()}
-              >
-                {(prefix) => (
-                  <>
-                    <span class="cmd-token">{prefix()}</span>
-                    {content().slice(prefix().length)}
-                  </>
-                )}
-              </Show>
-            </div>
+            <Show when={!requestFailure} fallback={<RequestFailure item={m} />}>
+              <div class="plain">
+                <Show
+                  when={m.kind === "user" && commandPrefix(content())}
+                  fallback={content()}
+                >
+                  {(prefix) => (
+                    <>
+                      <span class="cmd-token">{prefix()}</span>
+                      {content().slice(prefix().length)}
+                    </>
+                  )}
+                </Show>
+              </div>
+            </Show>
           }
         >
           <Show
@@ -185,19 +196,23 @@ function Message(props: {
               <Markdown
                 text={content()}
                 clipped={clipped()}
-                turn={props.turn}
+                turn={props.files ?? props.turn}
               />
             }
           >
             <MessageParts
               item={m}
-              turn={props.turn}
+              turn={props.files ?? props.turn}
               atTail={props.atTail}
               pin={props.pin}
             />
           </Show>
         </Show>
-        <Show when={(m.parts ?? 1) === 1 && m.body.length > limit}>
+        <Show
+          when={
+            !requestFailure && (m.parts ?? 1) === 1 && m.body.length > limit
+          }
+        >
           <button class="small" onClick={() => setFull(!full())}>
             {full() ? "收起" : "展开全文"}
           </button>
@@ -230,30 +245,32 @@ function Message(props: {
         <Show when={m.kind === "assistant" && props.turn}>
           {(turn) => <ArtifactCards items={turn()} />}
         </Show>
-        <div class="msg-tools">
-          <button
-            title={tr("复制")}
-            aria-label={tr("复制消息")}
-            onClick={() => attempt(copyMessage(m))}
-          >
-            <Copy />
-          </button>
-          <Show when={m.kind === "assistant"}>
-            <ReplyMenu id={m.id} />
-            <Show when={m.time > 0}>
-              <time>{new Date(m.time * 1000).toTimeString().slice(0, 5)}</time>
-            </Show>
-          </Show>
-          <Show when={m.kind === "user"}>
+        <Show when={!requestFailure}>
+          <div class="msg-tools">
             <button
-              title={tr("编辑消息")}
-              aria-label={tr("编辑消息")}
-              onClick={() => setEditing(true)}
+              title={tr("复制")}
+              aria-label={tr("复制消息")}
+              onClick={() => attempt(copyMessage(m))}
             >
-              <SquarePen />
+              <Copy />
             </button>
-          </Show>
-        </div>
+            <Show when={m.kind === "assistant"}>
+              <ReplyMenu id={m.id} />
+              <Show when={m.time > 0}>
+                <time>{new Date(m.time * 1000).toTimeString().slice(0, 5)}</time>
+              </Show>
+            </Show>
+            <Show when={m.kind === "user"}>
+              <button
+                title={tr("编辑消息")}
+                aria-label={tr("编辑消息")}
+                onClick={() => setEditing(true)}
+              >
+                <SquarePen />
+              </button>
+            </Show>
+          </div>
+        </Show>
       </Show>
     </article>
   );
@@ -320,7 +337,7 @@ function StreamText(p: { beforeReplace: () => void }) {
     }
     // Keep appending on the same line instead of alternating between a
     // formatted paragraph and a separate raw block at every formatter tick.
-    reveal.reset();
+    reveal.reset(true);
     tail.textContent = target.slice(source.length);
     anchor.append(tail);
   }
@@ -348,7 +365,10 @@ function StreamText(p: { beforeReplace: () => void }) {
     // The entire authoritative delta enters the DOM synchronously. Only
     // opacity changes over time, never the text, line breaks or selection.
     const literal = inCode || /[\x60~]{3}|\$\$|\\\[/.test(syntax);
-    reveal.append(delta, !literal && !replacing && live.appendStart === from);
+    reveal.append(
+      delta,
+      !literal && live.appendStart === from && !text.startsWith("…（仅预览"),
+    );
     if (timer || text.startsWith("…（仅预览")) return;
     if (inCode && !/[\x60~]{3}/.test(syntax)) return;
     const structural =
@@ -392,6 +412,7 @@ function History() {
     return next;
   });
   const groups = createMemo(() => activities(items()));
+  const files = createMemo(() => fileReferences(items()));
   const turns = createMemo(() => {
     const map = new Map<number, Item[]>();
     for (const group of groups().values())
@@ -575,6 +596,7 @@ function History() {
                   <Message
                     item={item}
                     turn={turns().get(item.id)}
+                    files={files().get(item.id)}
                     atTail={!past() && follow && item === page.items.at(-1)}
                     pin={pinToBottom}
                   />
@@ -764,7 +786,26 @@ function Composer() {
     body = draft();
   const [view, setView] = createSignal(restoreFolds(owner, body));
   const largeDraft = createMemo(() => view().visible.length >= 32768);
-  const slash = slashMenu();
+  const slash = slashMenu(
+    () => view().visible,
+    (start, end, prefix) => {
+      const old = view();
+      const next = editVisible(
+        old,
+        old.visible.slice(0, start) + old.visible.slice(end),
+      );
+      if (prefix) {
+        next.visible = prefix + next.visible;
+        next.cards = next.cards.map((card) => ({
+          ...card,
+          at: card.at + prefix.length,
+        }));
+      }
+      const ok = commit(next, start + prefix.length);
+      if (ok) box.focus({ preventScroll: true });
+      return ok;
+    },
+  );
   const prefix = createMemo(() => commandPrefix(view().visible));
   let overlay!: HTMLSpanElement;
   function alignPrefix() {
@@ -782,7 +823,15 @@ function Composer() {
       }
     | undefined;
   const limit = 1024 * 1024;
+  const workflowSource = (value: string) =>
+    /^\s*\/(?:workflow|run|run-workflow|check)\s/.test(value);
   function checkDraft(value: string) {
+    if (workflowSource(value)) {
+      const max = 16 * limit + 16;
+      if (value.length > max || new TextEncoder().encode(value).length > max)
+        return "工作流超过 16 MiB，请拆分为多次执行";
+      return;
+    }
     if (value.length > limit || new TextEncoder().encode(value).length > limit)
       return "加入后消息超过 1 MiB，请分段输入";
     // Chromium creates layout objects per line, even for empty lines.
@@ -792,8 +841,15 @@ function Composer() {
   function insertLarge(e: Event, raw?: string | null) {
     if (!raw || composing || !e.cancelable || e.defaultPrevented) return;
     if (raw.length > 2 * limit) {
-      e.preventDefault();
-      return notify("加入后消息超过 1 MiB，请分段输入");
+      const flow = workflowSource(raw) || workflowSource(body);
+      if (!flow || raw.length > 32 * limit + 32) {
+        e.preventDefault();
+        return notify(
+          flow
+            ? "工作流超过 16 MiB，请拆分为多次执行"
+            : "加入后消息超过 1 MiB，请分段输入",
+        );
+      }
     }
     const text = raw.replace(/\r\n?/g, "\n");
     const { selectionStart: start, selectionEnd: end } = box;
@@ -848,7 +904,7 @@ function Composer() {
     body = next;
     setView(value);
     rememberFolds(owner, value);
-    slash.reset();
+    slash.reset(box.selectionStart);
     input(next);
   }
   function typed() {
@@ -921,6 +977,7 @@ function Composer() {
       setView(reset);
       box.value = reset.visible;
       box.setSelectionRange(box.value.length, box.value.length);
+      slash.reset();
       alignPrefix();
     }
     resize();
@@ -1031,8 +1088,19 @@ function Composer() {
     }
   }
   const busy = () => current()?.running || !!live.phase;
+  const hasDraft = createMemo(() => !!draft().trim());
+  const showStop = () => busy() && !hasDraft() && !edit();
+  const stopGeneration = () => {
+    setPopup("");
+    attempt(
+      api("stop", {
+        sid: sid(),
+        running: live.running ?? current()?.job ?? "",
+      }),
+    );
+  };
   const canSend = () =>
-    !!draft().trim() && !sending() && !attaching() && !queuePending();
+    hasDraft() && !sending() && !attaching() && !queuePending();
   const direct = () =>
     !!live.running && !current()?.paused && cfg.prefs.delivery === "now";
   const label = () =>
@@ -1084,10 +1152,7 @@ function Composer() {
         <Queue preview={displayPrompt} />
         <div class="project-bar row">
           <Show when={!sid() && !sending() && !busy() && !page.queue.length}>
-            <button
-              onClick={() => setPopup("projects")}
-              title="选择工作区"
-            >
+            <button onClick={() => setPopup("projects")} title="选择工作区">
               {project()?.host ? (
                 <Server />
               ) : mobile ? (
@@ -1105,13 +1170,14 @@ function Composer() {
               title="选择项目"
             >
               <Folder />
-              <span class="ellipsis">
-                {project()?.name || "选择项目"}
-              </span>
+              <span class="ellipsis">{project()?.name || "选择项目"}</span>
               <ChevronDown size={13} />
             </button>
           </Show>
           <span class="spacer" />
+          <Show when={!sid() && !busy() && !sending() && !page.queue.length}>
+            <TaskStarts />
+          </Show>
           <Show when={page.goal}>
             {(goal) => (
               <div
@@ -1126,9 +1192,7 @@ function Composer() {
               </div>
             )}
           </Show>
-          <Show when={cfg.prefs.show_todos || popup() === "todos"}>
-            <TodoButton />
-          </Show>
+          <CrewBoard />
           <Show when={pastedId()}>
             {(id) => (
               <button
@@ -1228,6 +1292,11 @@ function Composer() {
               onCompositionStart={() => (composing = true)}
               onCompositionEnd={() => (composing = false)}
               onBlur={slash.hide}
+              onClick={() => slash.selection(box)}
+              onKeyUp={(e) => {
+                if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key))
+                  slash.selection(box);
+              }}
               onPaste={(e) =>
                 insertLarge(e, e.clipboardData?.getData("text/plain"))
               }
@@ -1257,6 +1326,8 @@ function Composer() {
             <button
               title="添加文件、技能与工作流"
               aria-label={tr("添加")}
+              data-composer-menu="more"
+              aria-expanded={popup() === "more"}
               onClick={() => toggle("more")}
             >
               <Plus size={21} />
@@ -1265,45 +1336,40 @@ function Composer() {
               class="access"
               classList={{ unrestricted: permission() === "full" }}
               disabled={!!edit()}
+              data-composer-menu="permission"
+              aria-expanded={popup() === "permission"}
               onClick={() => toggle("permission")}
             >
               <AccessIcon mode={permission()} />
               {tr(permissions[permission()])}
               <ChevronDown size={13} />
             </button>
-            <Show when={cfg.delegates}>
+            <Show when={cfg.delegates && (role() || !autoDelegate())}>
               <button
-                title={tr("子智能体")}
-                aria-label={roles[role()] || "子智能体"}
-                classList={{ active: compactLayout() && !!role() }}
+                title="会话调度"
                 disabled={!!edit()}
+                data-composer-menu="roles"
+                aria-expanded={popup() === "roles"}
                 onClick={() => toggle("roles")}
               >
-                <Bot />
-                <Show when={!compactLayout()}>
-                  {roles[role()] || (!autoDelegate() ? "仅主模型" : "")}
-                </Show>
+                {roles[role()] || "仅主模型"}
               </button>
             </Show>
             <span class="spacer" />
             <ModelButtons toggle={toggle} />
-            <Show when={busy()}>
-              <button
-                class="circle stop"
-                title={tr("停止生成")}
-                onClick={() =>
-                  attempt(
-                    api("stop", {
-                      sid: sid(),
-                      running: live.running ?? current()?.job ?? "",
-                    }),
-                  )
-                }
-              >
-                <Square size={13} fill="currentColor" />
-              </button>
-            </Show>
-            <Show when={!busy() || draft()}>
+            <Show
+              when={!showStop()}
+              fallback={
+                <button
+                  class="circle stop"
+                  title={tr("停止生成")}
+                  aria-label={tr("停止生成")}
+                  onClick={stopGeneration}
+                >
+                  <Square size={13} fill="currentColor" />
+                </button>
+              }
+            >
               <button
                 class="circle primary"
                 disabled={!canSend()}
@@ -1332,10 +1398,19 @@ function Composer() {
           </div>
           <slash.Panel />
           <Show
-            when={["more", "permission", "roles", "models"].includes(popup())}
+            when={
+              ["more", "permission", "roles"].includes(popup()) ||
+              modelPanelOpen()
+            }
           >
-            <div class="popover" classList={{ right: popup() === "models" }}>
+            <div class="popover" classList={{ right: modelPanelOpen() }}>
               <Show when={popup() === "more"}>
+                <Show when={busy() && !showStop()}>
+                  <button onClick={stopGeneration}>
+                    <Square size={14} fill="currentColor" />
+                    {tr("停止生成")}
+                  </button>
+                </Show>
                 <button
                   title="一次可添加 10 个 UTF-8 文本文件，每个不超过 400 KB"
                   disabled={attaching() || sending()}
@@ -1382,6 +1457,24 @@ function Composer() {
                   <Layers3 />
                   管理技能
                 </button>
+                <Show when={cfg.delegates}>
+                  <button
+                    aria-label="会话调度"
+                    disabled={!!edit()}
+                    onClick={() => setPopup("roles")}
+                  >
+                    <SlidersHorizontal />
+                    会话调度
+                    <small>
+                      {roles[role()] ||
+                        (!autoDelegate()
+                          ? "仅主模型"
+                          : cfg.prefs.smart_teams
+                            ? "自动"
+                            : "手动组队")}
+                    </small>
+                  </button>
+                </Show>
                 <button onClick={() => setPopup("workflow")}>
                   <Workflow />
                   编排工作流
@@ -1440,14 +1533,22 @@ function Composer() {
                 >
                   <RotateCcw />
                   主智能体{" "}
-                  <small>{autoDelegate() ? "按需调度" : "不自动委派"}</small>
+                  <small>
+                    {autoDelegate()
+                      ? cfg.prefs.smart_teams
+                        ? "按需调度"
+                        : "手动组队"
+                      : "不自动委派"}
+                  </small>
                 </button>
                 <button
                   aria-pressed={autoDelegate()}
                   onClick={() => attempt(setDispatch(!autoDelegate()))}
                 >
-                  <Bot />
-                  当前会话自动调度
+                  <SlidersHorizontal />
+                  {cfg.prefs.smart_teams
+                    ? "当前会话自动调度"
+                    : "允许当前会话组队"}
                   <small>{autoDelegate() ? "开启" : "关闭"}</small>
                 </button>
                 <For each={Object.keys(roles)}>
@@ -1467,7 +1568,7 @@ function Composer() {
                   )}
                 </For>
               </Show>
-              <Show when={popup() === "models"}>
+              <Show when={modelPanelOpen()}>
                 <ModelPicker />
               </Show>
             </div>
@@ -1512,29 +1613,8 @@ export function Chat() {
         fallback={
           <>
             <div class="welcome">
-              <svg
-                class="hero-mark"
-                width="56"
-                height="56"
-                viewBox="0 0 64 64"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="4.2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <rect
-                  x="4"
-                  y="4"
-                  width="56"
-                  height="56"
-                  rx="17"
-                  stroke-width="3.6"
-                />
-                <path d="M16 17v30h5a15 15 0 0 0 0-30h-5ZM37 32h12m0-15v30M23 27l5 5-5 5" />
-              </svg>
+              <img class="hero-mark" src="/dh.svg" alt="DH" />
               <h1>{tr("我们要构建什么？")}</h1>
-              <TaskStarts />
             </div>
           </>
         }
