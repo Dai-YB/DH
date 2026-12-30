@@ -306,6 +306,8 @@ const add = db.prepare('INSERT INTO messages(sid,kind,body,label,job,activity) V
 add.run(sid,'user','Local smoke test','','fixture',null);
 add.run(sid,'assistant','Fixture answer\n\n$$\\infty$$','Fixture','fixture',JSON.stringify({wait:750}));
 add.run(sid,'user','Later message','','later',null);
+// The dashboard hides its chart controls until a model reports usage.
+db.prepare("INSERT INTO model_usage(day,sid,provider,model,tokens,reported,requests,started,ended,cache_hits,cache_input,cache_reports) VALUES(date('now','localtime'),?,'Fixture','smoke',42,1,1,?,?,0,0,0)").run(sid,Date.now(),Date.now());
 db.close();
 '@ | node --no-warnings - "$root\data\dh.sqlite" $project
         if ($LASTEXITCODE -ne 0) { throw 'Test workspace setup failed' }
